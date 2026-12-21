@@ -112,10 +112,19 @@ jobs:
           echo "::add-mask::$(cat "$work/password")"
           apksigner="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
           test -x "$apksigner"
-          "$apksigner" sign --ks "$work/signing.p12" --ks-type PKCS12 --ks-key-alias nickvoice \
+          report_error() {
+            python3 -c 'import pathlib,re,sys; p=pathlib.Path(sys.argv[1]); text=(p/"apksigner-error.txt").read_text(errors="replace")[-12000:]; password=(p/"password").read_text(); text=text.replace(password,"[REDACTED]"); lines=[x.strip()[:300] for x in text.splitlines() if re.search(r"error|exception|failed|unsupported|unknown|unrecognized|invalid|option",x,re.I)]; message=("Apksigner " + sys.argv[2] + " failed: " + " | ".join(lines[:6] or ["details unavailable"])); print("::error::"+message.replace("%","%25").replace("\r","%0D").replace("\n","%0A"))' "$work" "$1"
+          }
+          if ! "$apksigner" sign --ks "$work/signing.p12" --ks-type PKCS12 --ks-key-alias nickvoice \
             --ks-pass "file:$work/password" --key-pass "file:$work/password" \
-            --out nick-voice-debug.apk "${apks[0]}"
-          "$apksigner" verify --verbose --print-certs nick-voice-debug.apk > "$work/verification.txt"
+            --out nick-voice-debug.apk "${apks[0]}" 2> "$work/apksigner-error.txt"; then
+            report_error sign
+            exit 1
+          fi
+          if ! "$apksigner" verify --verbose --print-certs nick-voice-debug.apk > "$work/verification.txt" 2> "$work/apksigner-error.txt"; then
+            report_error verify
+            exit 1
+          fi
           if grep -q '^Signer #2 ' "$work/verification.txt"; then
             echo '::error::Multiple APK signers are not supported.'
             exit 1
