@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.nickvoice.agent.MediaAction
 import com.nickvoice.agent.ToolCall
 import com.nickvoice.agent.ToolExecutor
 import com.nickvoice.agent.ToolResult
@@ -81,6 +82,32 @@ class AccessibilityActionExecutor(private val service: NickAccessibilityService)
             delay(300)
         }
         return ToolResult.NeedsUser("Profile control not found. Check that you are signed in, then open it manually.")
+    }
+
+    /** Fallback only for an identified session in the foreground; never send blind media keys. */
+    fun mediaFallback(pkg: String, action: MediaAction): ToolResult {
+        val label = when (action) {
+            MediaAction.PLAY -> "play"
+            MediaAction.PAUSE -> "pause"
+            MediaAction.NEXT -> "next"
+            MediaAction.PREVIOUS -> "previous"
+            else -> return ToolResult.NeedsUser("This session does not support seeking.")
+        }
+        val root = service.rootInActiveWindow ?: return ToolResult.NeedsUser("Media app is not in the foreground.")
+        try {
+            if (root.packageName?.toString() != pkg) return ToolResult.NeedsUser("Open the media app to use its controls.")
+            val nodes = root.findAccessibilityNodeInfosByText(label)
+            try {
+                fun valid(n: AccessibilityNodeInfo): Boolean = n.packageName?.toString() == pkg && n.isVisibleToUser && n.isEnabled && n.isClickable && !n.isPassword &&
+                    (n.text?.toString()?.trim()?.equals(label, true) == true || n.contentDescription?.toString()?.trim()?.equals(label, true) == true)
+                val matches = nodes.filter(::valid)
+                if (matches.size != 1) return ToolResult.NeedsUser("A unique $label control was not found.")
+                val node = matches.single()
+                if (!node.refresh() || !valid(node)) return ToolResult.NeedsUser("The media screen changed.")
+                return if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) ToolResult.Accepted("Media action requested; verify playback.")
+                else ToolResult.NeedsUser("The media control rejected the action.")
+            } finally { nodes.forEach { it.recycle() } }
+        } finally { root.recycle() }
     }
 
     private fun edit(pkg: String, id: String, text: String): ToolResult {

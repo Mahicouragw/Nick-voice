@@ -14,11 +14,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import com.nickvoice.accessibility.NickAccessibilityService
 import com.nickvoice.accessibility.AccessibilityActionExecutor
 import com.nickvoice.agent.*
+import com.nickvoice.media.MediaControl
+import com.nickvoice.media.MediaNotificationListener
 import com.nickvoice.update.*
 import kotlinx.coroutines.*
 import java.io.File
@@ -87,26 +92,42 @@ class MainActivity : ComponentActivity() {
     private fun runCommand(input: String = command) {
         if (task?.isActive == true) { message = "Stop the current task first."; return }
         task = lifecycleScope.launch {
-            val request = CommandRouter.parse(input)
-            if (request == null) { message = "Try: open Instagram and go to profile."; speech.speak(message, Locale.forLanguageTag(language)); return@launch }
-            val app = when (val match = CommandRouter.match(request.appName, installedApps())) {
-                is AppMatch.Found -> match.app
-                is AppMatch.Ambiguous -> { message = "Which app? " + match.choices.joinToString { it.label }; speech.speak(message, Locale.forLanguageTag(language)); return@launch }
-                AppMatch.Missing -> { message = "I could not find ${request.appName} among installed apps. Check the name or installation."; speech.speak(message, Locale.forLanguageTag(language)); return@launch }
+            val media = CommandRouter.media(input)
+            val steps = mutableListOf<ToolCall>()
+            val allowed = mutableSetOf<String>()
+            var description = "Sending media command"
+            if (media != null) {
+                steps.add(ToolCall.Media(media))
+            } else {
+                val request = CommandRouter.parse(input)
+                if (request == null) { message = "Try: pause, next song, or open Instagram and go to profile."; return@launch }
+                val app = when (val match = CommandRouter.match(request.appName, installedApps())) {
+                    is AppMatch.Found -> match.app
+                    is AppMatch.Ambiguous -> { message = "Which app? " + match.choices.joinToString { it.label }; speech.speak(message, Locale.forLanguageTag(language)); return@launch }
+                    AppMatch.Missing -> { message = "I could not find ${request.appName} among installed apps. Check the name or installation."; speech.speak(message, Locale.forLanguageTag(language)); return@launch }
+                }
+                allowed.add(app.packageName)
+                steps.add(ToolCall.OpenApp(app.packageName))
+                if (request.profile) steps.add(ToolCall.OpenProfile(app.packageName))
+                description = "Opening ${app.label}"
             }
-            val steps = mutableListOf<ToolCall>(ToolCall.OpenApp(app.packageName))
-            if (request.profile) steps.add(ToolCall.OpenProfile(app.packageName))
             val plan = Plan(steps, 1.0)
             val feedback = object : Feedback {
                 override fun clarification(message: String) { this@MainActivity.message = message }
                 override fun step(index: Int, result: ToolResult) { record("Step ${index + 1}: ${result::class.simpleName}") }
-                override fun done(message: String) { this@MainActivity.message = message; speech.speak(message, Locale.forLanguageTag(language)); record(message) }
+                override fun done(message: String) {
+                    this@MainActivity.message = message
+                    // Avoid speaking over media or changing playback focus after media commands.
+                    if (media == null) speech.speak(message, Locale.forLanguageTag(language))
+                    record(message)
+                }
             }
             val orchestrator = VoiceCommandOrchestrator(
                 object : Planner { override suspend fun plan(finalTranscript: String, locale: String) = plan },
-                SafePolicy(setOf(app.packageName)),
+                SafePolicy(allowed),
                 object : ConsentGate { override suspend fun confirm(step: ToolCall) = false },
                 object : ToolExecutor { override suspend fun execute(step: ToolCall): ToolResult {
+                    if (step is ToolCall.Media) return MediaControl(applicationContext).execute(step.request)
                     if (step is ToolCall.OpenApp) {
                         val intent = packageManager.getLaunchIntentForPackage(step.packageName) ?: return ToolResult.NeedsUser("App is unavailable.")
                         return try { startActivity(intent); ToolResult.Accepted("Launch requested.") }
@@ -116,7 +137,7 @@ class MainActivity : ComponentActivity() {
                     return AccessibilityActionExecutor(service).execute(step)
                 } }, feedback
             )
-            message = "Opening ${app.label}"
+            message = description
             orchestrator.runFinalCommand(input, language)
         }
     }
@@ -124,6 +145,7 @@ class MainActivity : ComponentActivity() {
         if (updateJob?.isActive == true) return
         updateJob = lifecycleScope.launch {
             updateState = UpdateState.Checking
+            release = null
             try {
                 val r = ReleaseMetadataClient(applicationContext, BuildConfig.UPDATE_HOST, BuildConfig.UPDATE_PUBLIC_KEY).fetch(BuildConfig.UPDATE_METADATA_URL)
                 release = r; updateState = UpdateState.Available(r.versionName, r.changelog)
@@ -182,11 +204,17 @@ class MainActivity : ComponentActivity() {
     }
     @Composable private fun Screen() {
         val service by NickAccessibilityService.connected.collectAsState()
+        val mediaAccess by MediaNotificationListener.connected.collectAsState()
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Nick Voice", style = MaterialTheme.typography.headlineMedium)
             Text("Push to talk, then say: open Instagram and go to profile. Voice commands run immediately.")
             Text("Accessibility service: ${if (service == null) "off" else "connected"}")
             OutlinedButton(onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text("Accessibility settings") }
+            Text("Media access: ${if (mediaAccess) "connected" else "off"}. Notification access exposes notifications to this service; Nick Voice does not read or store their contents.")
+            OutlinedButton(onClick = {
+                try { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                catch (_: Exception) { message = "Notification access settings unavailable." }
+            }) { Text("Media access settings") }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("en-IN" to "English", "te-IN" to "Telugu").forEach { (tag, label) ->
                     FilterChip(selected = language == tag, onClick = { language = tag }, label = { Text(label) })
@@ -200,11 +228,11 @@ class MainActivity : ComponentActivity() {
                 OutlinedButton(onClick = { stopTask() }) { Text("Stop") }
             }
             Text("Undo unavailable: opening another app cannot be reliably reversed.")
-            Text(message)
+            Text(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             Text("Execution log", style = MaterialTheme.typography.titleMedium)
             audit.forEach { Text(it) }
             HorizontalDivider()
-            UpdatePanel(updateState, ::checkUpdates, ::downloadUpdate, { updateJob?.cancel() }, ::discardUpdate, ::installUpdate, {
+            UpdatePanel(updateState, BuildConfig.VERSION_CODE.toLong(), release?.versionCode, ::checkUpdates, ::downloadUpdate, { updateJob?.cancel() }, ::discardUpdate, ::installUpdate, {
                 try { updater.openInstallPermissionSettings(this@MainActivity) } catch (_: Exception) { updateState = UpdateState.Error("Install settings unavailable.") }
             })
         }

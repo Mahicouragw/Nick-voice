@@ -3,29 +3,35 @@ package com.nickvoice.update
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
-// Pass stable state; do not force accessibility focus or announce every progress update.
-sealed interface UpdateState {
-    data object Idle : UpdateState
-    data object Checking : UpdateState
-    data class Available(val version: String, val notes: String) : UpdateState
-    data class Downloading(val percent: Int?) : UpdateState
-    data object Ready : UpdateState
-    data object PermissionRequired : UpdateState
-    data object InstallerOpened : UpdateState
-    data class Error(val message: String) : UpdateState
-}
 @Composable
-fun UpdatePanel(state: UpdateState, check: () -> Unit, download: () -> Unit,
+fun UpdatePanel(state: UpdateState, currentVersionCode: Long, targetVersionCode: Long?,
+                check: () -> Unit, download: () -> Unit,
                 cancel: () -> Unit, discard: () -> Unit, install: () -> Unit, openSettings: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Update to latest version", style = MaterialTheme.typography.titleLarge)
-        when (state) {
+    var expanded by remember { mutableStateOf(false) }
+    val available = state is UpdateState.Available
+    LaunchedEffect(available) {
+        if (available) expanded = UpdatePanelState.expanded(expanded, UpdatePanelEvent.OFFER_AVAILABLE)
+    }
+    Card(Modifier.fillMaxWidth()) {
+      Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("App updates", style = MaterialTheme.typography.titleMedium)
+        Text("Installed: $currentVersionCode · Target: ${targetVersionCode ?: "not checked"}")
+        Text(UpdatePanelState.summary(state))
+        OutlinedButton(onClick = { expanded = UpdatePanelState.expanded(expanded, UpdatePanelEvent.TOGGLE) }) {
+            Text(if (expanded) "Hide update details" else "Show update details")
+        }
+        if (expanded) when (state) {
             UpdateState.Idle -> Button(onClick = check) { Text("Check for updates") }
             UpdateState.Checking -> { Text("Checking for updates"); CircularProgressIndicator() }
             is UpdateState.Available -> {
@@ -54,6 +60,7 @@ fun UpdatePanel(state: UpdateState, check: () -> Unit, download: () -> Unit,
             UpdateState.InstallerOpened -> Status("Installer opened. Installation is not yet confirmed.")
             is UpdateState.Error -> { Status(state.message); Button(onClick = check) { Text("Try again") } }
         }
+      }
     }
 }
 @Composable private fun Status(message: String) {

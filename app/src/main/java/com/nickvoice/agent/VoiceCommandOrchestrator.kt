@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.withLock
 // Planner output is untrusted. Bind a versioned JSON schema to these types at the adapter boundary;
 // reject unknown keys, invalid lengths, unsupported actions and more than MAX_STEPS before execution.
 sealed interface ToolCall {
+    data class Media(val request: MediaRequest) : ToolCall
     data class OpenApp(val packageName: String) : ToolCall
     data class OpenProfile(val packageName: String) : ToolCall
     data class Click(val packageName: String, val viewId: String) : ToolCall
@@ -52,6 +53,7 @@ class VoiceCommandOrchestrator(
             }
             if (plan.steps.isEmpty() || plan.steps.size > 12) { feedback.done("Invalid plan; no action taken."); return@withLock }
             policy.validate(plan)?.let { feedback.done(it); return@withLock }
+            var finalDetail = "Actions submitted. Check the result in the target app."
             for ((index, step) in plan.steps.withIndex()) {
                 currentCoroutineContext().ensureActive()
                 if (policy.requiresConfirmation(step) && !consent.confirm(step)) {
@@ -60,12 +62,13 @@ class VoiceCommandOrchestrator(
                 currentCoroutineContext().ensureActive()
                 val result = executor.execute(step)
                 feedback.step(index, result)
+                if (result is ToolResult.Accepted) finalDetail = result.detail
                 if (result !is ToolResult.Accepted) {
                     val reason = when (result) { is ToolResult.Failed -> result.reason; is ToolResult.NeedsUser -> result.reason; else -> "Action not verified." }
                     feedback.done(reason); return@withLock
                 }
             }
-            feedback.done("Actions submitted. Check the result in the target app.")
+            feedback.done(finalDetail)
         } catch (e: CancellationException) {
             feedback.done("Stopped. An action already sent may still have completed.")
             throw e

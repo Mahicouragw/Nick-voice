@@ -12,3 +12,9 @@
 - [ ] Install Instagram and sign in. Enable Nick Voice Accessibility, then use push-to-talk: “open Instagram and go to my profile.” Verify the app opens, only a unique visible profile control is selected, and no payment, message, permission or other action occurs. Test Facebook, misspellings, duplicate app labels and accessibility disabled. UI versions differ; record when profile matching fails.
 - [ ] Try unsupported or dangerous chains and background conversation: they must not execute. Confirm no always-on listening is advertised. Try Stop while the app remains in foreground and test cancellation at each step.
 - [ ] With independently signed test releases, reject mismatched, rotated and multi-signing certificates and verify Android installer independently rejects incompatible keys.
+
+## Media and inline update card
+
+- [ ] With notification access disabled, media commands explain the permission; enable it explicitly and start exactly one media session. Test play, pause, toggle, next, previous and 15-second seek in each supported phrase language; verify actual playback, not merely a submitted action.
+- [ ] Stop all sessions, then start multiple sessions; verify no blind action is sent. Revoke access while running, test unsupported seek/no duration and accessibility fallback with correct/incorrect foreground package. Test TalkBack and notification privacy on target OEMs.
+- [ ] Check update card expand/collapse, version codes and state labels; verify no false APK verification status, no unsolicited install, and cancellation/discard/lease behavior using controlled signed test releases.

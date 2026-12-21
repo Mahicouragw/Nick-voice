@@ -36,12 +36,15 @@ jobs:
         with:
           subject-path: app/build/outputs/apk/debug/*.apk
       - uses: actions/upload-artifact@v4
+        id: debug_artifact
         with:
           name: nick-voice-debug
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
       - name: Run and download links
         if: always()
+        env:
+          ARTIFACT_URL: ${{ steps.debug_artifact.outputs.artifact-url }}
         shell: bash
         run: |
           run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
@@ -49,9 +52,54 @@ jobs:
           latest_apk_url="${releases_url}/latest/download/nick-voice.apk"
           {
             echo "## Nick Voice links"
-            echo "- [This Actions run and its artifacts](${run_url})"
+            echo "- [This Actions run](${run_url})"
+            if [ -n "$ARTIFACT_URL" ]; then
+              echo "- [Download debug APK artifact](${ARTIFACT_URL})"
+            else
+              echo "- Debug APK artifact was not uploaded in this run."
+            fi
             echo "- [Releases](${releases_url})"
             echo "- [Stable latest APK (only if published)](${latest_apk_url})"
             echo
-            echo "The debug artifact is for testing only. A latest APK may not exist; this workflow does not publish a release."
+            echo "The debug artifact is for testing only. A latest production APK may not exist; opt-in debug pre-releases are separate."
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  publish-debug-apk:
+    # Opt-in per push; never publish pull requests or an untested build.
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-debug-apk]')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download tested debug APK
+        uses: actions/download-artifact@v4
+        with:
+          name: nick-voice-debug
+          path: debug-apk
+      - name: Publish direct debug APK download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t apks < <(find debug-apk -maxdepth 1 -type f -name '*.apk')
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo '::error::Expected exactly one tested debug APK.'
+            exit 1
+          fi
+          cp -- "${apks[0]}" nick-voice-debug.apk
+          sha256sum nick-voice-debug.apk
+          tag="debug-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" nick-voice-debug.apk \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Nick Voice debug build ${GITHUB_RUN_ID}" \
+            --prerelease --latest=false \
+            --notes "Debug test build from commit ${GITHUB_SHA}. Not a production release. The debug signing key may differ between builds."
+          url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${tag}/nick-voice-debug.apk"
+          {
+            echo '## Direct debug APK download'
+            echo "- [Download Nick Voice debug APK](${url})"
+            echo "- SHA-256: \`$(sha256sum nick-voice-debug.apk | cut -d' ' -f1)\`"
+            echo '- Debug test build only; this is not the signed self-update channel.'
           } | tee -a "$GITHUB_STEP_SUMMARY"

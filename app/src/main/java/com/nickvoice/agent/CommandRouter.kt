@@ -4,6 +4,8 @@ import java.util.Locale
 
 data class AppChoice(val label: String, val packageName: String)
 data class OpenRequest(val appName: String, val profile: Boolean)
+enum class MediaAction { PLAY, PAUSE, TOGGLE, NEXT, PREVIOUS, SEEK_FORWARD, SEEK_BACKWARD }
+data class MediaRequest(val action: MediaAction, val seconds: Int = 0)
 sealed interface AppMatch {
     data class Found(val app: AppChoice) : AppMatch
     data class Ambiguous(val choices: List<AppChoice>) : AppMatch
@@ -13,6 +15,31 @@ object CommandRouter {
     private val wake = Regex("^(?:hey\\s+)?nick\\s+voice[ ,:]*|^హే\\s*నిక్[ ,:]*", RegexOption.IGNORE_CASE)
     private val open = Regex("^(?:please\\s+)?(?:open|launch|తెరువు)\\s+(.+)$", RegexOption.IGNORE_CASE)
     private val profile = Regex("\\s+(?:and\\s+)?(?:then\\s+)?(?:go\\s+to|open|show)\\s+(?:my\\s+|the\\s+)?profile\\s*[.!?]*$", RegexOption.IGNORE_CASE)
+    /** Small explicit phrase set; never interpret arbitrary app content as a command. */
+    fun media(text: String): MediaRequest? {
+        val phrase = text.trim().lowercase(Locale.ROOT).trimEnd('.', '!', '?').replace(Regex("\\s+"), " ")
+        val simple = when (phrase) {
+            "play", "play music", "resume", "resume music", "ప్లే", "ప్లే చేయి", "ప్లే చేయండి", "పాట ప్లే చేయి", "play chey", "play cheyyi" -> MediaAction.PLAY
+            "pause", "pause music", "పాజ్", "పాజ్ చేయి", "పాజ్ చేయండి", "pause chey", "pause cheyyi" -> MediaAction.PAUSE
+            "toggle", "play pause", "toggle playback", "ప్లే పాజ్", "play pause chey" -> MediaAction.TOGGLE
+            "next", "next song", "skip song", "తర్వాత పాట", "నెక్స్ట్", "next paata" -> MediaAction.NEXT
+            "previous", "previous song", "previous track", "మునుపటి పాట", "వెనుక పాట", "previous paata" -> MediaAction.PREVIOUS
+            else -> null
+        }
+        if (simple != null) return MediaRequest(simple)
+        val seek = Regex("^(?:seek |skip )?(forward|backward|back|ముందుకు|వెనక్కి|munduku|venakki)(?: (\\d{1,3})\\s*(?:seconds?|secs?|s|సెకన్లు|సెకండ్లు))?$").matchEntire(phrase)
+            ?: Regex("^(?:seek |skip )?(\\d{1,3})\\s*(?:seconds?|secs?|s|సెకన్లు|సెకండ్లు) (forward|backward|back|ముందుకు|వెనక్కి|munduku|venakki)$").matchEntire(phrase)?.let { m ->
+                val seconds = m.groupValues[1].toIntOrNull() ?: return null
+                if (seconds !in 1..600) return null
+                return MediaRequest(if (m.groupValues[2] in setOf("forward", "ముందుకు", "munduku")) MediaAction.SEEK_FORWARD else MediaAction.SEEK_BACKWARD, seconds)
+            }
+        if (seek != null) {
+            val seconds = seek.groupValues[2].takeIf { it.isNotEmpty() }?.toIntOrNull() ?: 15
+            if (seconds !in 1..600) return null
+            return MediaRequest(if (seek.groupValues[1] in setOf("forward", "ముందుకు", "munduku")) MediaAction.SEEK_FORWARD else MediaAction.SEEK_BACKWARD, seconds)
+        }
+        return null
+    }
     fun wakeCommand(text: String, pushToTalk: Boolean): String? {
         val input = text.trim()
         val match = wake.find(input)
@@ -61,9 +88,10 @@ class SafePolicy(private val allowedPackages: Set<String>) : Policy {
         if (plan.steps.any { when (it) {
                 is ToolCall.OpenApp -> it.packageName !in allowedPackages
                 is ToolCall.OpenProfile -> it.packageName !in allowedPackages
+                is ToolCall.Media -> if (it.request.action in setOf(MediaAction.SEEK_FORWARD, MediaAction.SEEK_BACKWARD)) it.request.seconds !in 1..600 else it.request.seconds != 0
                 else -> true
             } }) return "Action is not permitted."
         return null
     }
-    override fun requiresConfirmation(step: ToolCall) = step !is ToolCall.OpenApp && step !is ToolCall.OpenProfile
+    override fun requiresConfirmation(step: ToolCall) = step !is ToolCall.OpenApp && step !is ToolCall.OpenProfile && step !is ToolCall.Media
 }
