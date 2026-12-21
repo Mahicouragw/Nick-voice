@@ -110,13 +110,15 @@ jobs:
           python3 -c 'import base64,json,os,pathlib; d=json.loads(os.environ["SIGNING_BUNDLE"]); p=pathlib.Path(os.environ["SIGNING_WORK"]); (p/"signing.p12").write_bytes(base64.b64decode(d["pkcs12"], validate=True)); (p/"password").write_text(d["password"])'
           unset SIGNING_BUNDLE
           echo "::add-mask::$(cat "$work/password")"
+          # apksigner consumes each password file as a stream; do not reuse one file.
+          cp "$work/password" "$work/key-password"
           apksigner="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
           test -x "$apksigner"
           report_error() {
             python3 -c 'import pathlib,re,sys; p=pathlib.Path(sys.argv[1]); text=(p/"apksigner-error.txt").read_text(errors="replace")[-12000:]; password=(p/"password").read_text(); text=text.replace(password,"[REDACTED]"); lines=[x.strip()[:300] for x in text.splitlines() if re.search(r"error|exception|failed|unsupported|unknown|unrecognized|invalid|option",x,re.I)]; message=("Apksigner " + sys.argv[2] + " failed: " + " | ".join(lines[:6] or ["details unavailable"])); print("::error::"+message.replace("%","%25").replace("\r","%0D").replace("\n","%0A"))' "$work" "$1"
           }
           if ! "$apksigner" sign --ks "$work/signing.p12" --ks-type PKCS12 --ks-key-alias nickvoice \
-            --ks-pass "file:$work/password" --key-pass "file:$work/password" \
+            --ks-pass "file:$work/password" --key-pass "file:$work/key-password" \
             --out nick-voice-debug.apk "${apks[0]}" 2> "$work/apksigner-error.txt"; then
             report_error sign
             exit 1
