@@ -1,0 +1,40 @@
+package com.nickvoice
+
+import com.nickvoice.update.UpdateSecurity
+import org.junit.Assert.*
+import org.junit.Test
+import java.nio.file.Files
+import java.security.KeyPairGenerator
+import java.security.Signature
+
+class UpdateSecurityTest {
+    @Test fun digestAndVersion() {
+        val sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        assertTrue(UpdateSecurity.matchesSha256("abc".toByteArray(), sha))
+        assertFalse(UpdateSecurity.matchesSha256("abd".toByteArray(), sha))
+        assertFalse(UpdateSecurity.matchesSha256("abc".toByteArray(), "bad"))
+        assertTrue(UpdateSecurity.validVersion(2, 1))
+        assertFalse(UpdateSecurity.validVersion(1, 1))
+        assertFalse(UpdateSecurity.validVersion(0, -1))
+    }
+    @Test fun signedMetadataRejectsTampering() {
+        val keys = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+        val payload = "release".toByteArray()
+        val signature = Signature.getInstance("SHA256withRSA").apply { initSign(keys.private); update(payload) }.sign()
+        assertTrue(UpdateSecurity.verifyMetadataSignature(payload, signature, keys.public.encoded))
+        assertFalse(UpdateSecurity.verifyMetadataSignature("changed".toByteArray(), signature, keys.public.encoded))
+        assertFalse(UpdateSecurity.verifyMetadataSignature(payload, signature, byteArrayOf(1)))
+    }
+    @Test fun cleanupOnlyTargetsOldInactiveCacheFiles() {
+        val root = Files.createTempDirectory("nick-clean").toFile()
+        try {
+            val old = root.resolve("old.part").apply { writeText("x"); setLastModified(1000) }
+            val apk = root.resolve("active.apk").apply { writeText("x"); setLastModified(1000) }
+            val unrelated = root.resolve("notes.txt").apply { writeText("x"); setLastModified(1000) }
+            assertTrue(UpdateSecurity.isStaleCacheFile(old, root, emptySet(), 2000))
+            assertFalse(UpdateSecurity.isStaleCacheFile(apk, root, setOf(apk.canonicalPath), 2000))
+            assertFalse(UpdateSecurity.isStaleCacheFile(unrelated, root, emptySet(), 2000))
+            assertFalse(UpdateSecurity.isStaleCacheFile(old, root, emptySet(), 500))
+        } finally { root.deleteRecursively() }
+    }
+}
