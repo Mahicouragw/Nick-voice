@@ -25,6 +25,18 @@ class UpdateSecurityTest {
         assertFalse(UpdateSecurity.verifyMetadataSignature("changed".toByteArray(), signature, keys.public.encoded))
         assertFalse(UpdateSecurity.verifyMetadataSignature(payload, signature, byteArrayOf(1)))
     }
+    @Test fun sequencePreventsReplayAndEquivocation() {
+        assertTrue(UpdateSecurity.validSequence(10, "new", 9, "old"))
+        assertTrue(UpdateSecurity.validSequence(10, "same", 10, "same"))
+        assertFalse(UpdateSecurity.validSequence(9, "old", 10, "new"))
+        assertFalse(UpdateSecurity.validSequence(10, "different", 10, "same"))
+        assertFalse(UpdateSecurity.validSequence(0, "same", 0, "same"))
+    }
+    @Test fun leaseRemainsActiveUntilExpiry() {
+        assertTrue(UpdateSecurity.leaseActive("/cache/update.apk", 2000, 1999))
+        assertFalse(UpdateSecurity.leaseActive("/cache/update.apk", 2000, 2000))
+        assertFalse(UpdateSecurity.leaseActive(null, 2000, 1000))
+    }
     @Test fun discardNeverDeletesAnActiveOrUnrelatedFile() {
         val root = Files.createTempDirectory("nick-discard").toFile()
         val outside = Files.createTempFile("nick-outside", ".apk").toFile()

@@ -51,7 +51,7 @@ class ReleaseMetadataClient(private val context: Context, private val host: Stri
             val preferences = context.getSharedPreferences("release_trust", Context.MODE_PRIVATE)
             synchronized(lock) {
                 val previous = preferences.getLong("sequence", 0)
-                require(sequence > previous || (sequence == previous && hash == preferences.getString("digest", ""))) { "Replayed metadata" }
+                require(UpdateSecurity.validSequence(sequence, hash, previous, preferences.getString("digest", ""))) { "Replayed metadata" }
                 val name = obj.getString("versionName")
                 val sha = obj.getString("sha256")
                 val apkUrl = obj.getString("apkUrl")

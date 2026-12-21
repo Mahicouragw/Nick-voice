@@ -19,6 +19,9 @@ object UpdateSecurity {
         }
     } catch (_: Exception) { false }
     fun validVersion(candidate: Long, installed: Long) = candidate > installed && candidate > 0
+    fun validSequence(sequence: Long, digest: String, previous: Long, previousDigest: String?): Boolean =
+        sequence > 0 && (sequence > previous || (sequence == previous && digest == previousDigest))
+    fun leaseActive(path: String?, until: Long, now: Long): Boolean = path != null && until > now
     fun matchesSha256(data: ByteArray, expectedHex: String): Boolean {
         return matchesDigest(MessageDigest.getInstance("SHA-256").digest(data), expectedHex)
     }

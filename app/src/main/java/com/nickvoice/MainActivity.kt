@@ -53,7 +53,7 @@ class MainActivity : ComponentActivity() {
                 if (file.parentFile?.canonicalFile == File(cacheDir, "updates").canonicalFile) file.delete()
                 prefs.edit().clear().commit()
             }
-            val active = if (path != null && until > System.currentTimeMillis() && installed < prefs.getLong("version", Long.MAX_VALUE)) setOf(path) else emptySet()
+            val active = if (path != null && UpdateSecurity.leaseActive(path, until, System.currentTimeMillis()) && installed < prefs.getLong("version", Long.MAX_VALUE)) setOf(path) else emptySet()
             StartupCacheCleaner.clean(applicationContext, active)
         }
         setContent { MaterialTheme { Screen() } }
@@ -130,7 +130,7 @@ class MainActivity : ComponentActivity() {
         val apk = verified ?: return
         val lease = getSharedPreferences("update_lease", MODE_PRIVATE)
         val leasedPath = lease.getString("path", null)
-        val active = if (leasedPath != null && lease.getLong("until", 0) > System.currentTimeMillis()) setOf(leasedPath) else emptySet()
+        val active = if (leasedPath != null && UpdateSecurity.leaseActive(leasedPath, lease.getLong("until", 0), System.currentTimeMillis())) setOf(leasedPath) else emptySet()
         if (UpdateSecurity.discardUnleasedApk(apk.file, File(cacheDir, "updates"), active) || !apk.file.exists()) {
             verified = null
             val r = release
