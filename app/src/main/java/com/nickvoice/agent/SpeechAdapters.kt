@@ -14,6 +14,7 @@ class SpeechAdapters(private val context: Context, private val result: (String) 
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var ready = false
+    private var generation = 0
     init { tts = TextToSpeech(context) { ready = it == TextToSpeech.SUCCESS } }
     fun speak(text: String, locale: Locale) {
         if (!ready) return
@@ -22,6 +23,7 @@ class SpeechAdapters(private val context: Context, private val result: (String) 
     }
     fun listen(language: String) {
         tts?.stop() // push-to-talk barge-in
+        val session = ++generation
         recognizer?.destroy()
         if (!SpeechRecognizer.isRecognitionAvailable(context)) { status("Speech recognition unavailable; use text."); return }
         recognizer = SpeechRecognizer.createSpeechRecognizer(context).also { sr ->
@@ -31,9 +33,15 @@ class SpeechAdapters(private val context: Context, private val result: (String) 
                 override fun onRmsChanged(rmsdB: Float) = Unit
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
                 override fun onEndOfSpeech() { status("Processing speech") }
-                override fun onError(error: Int) { status("Speech recognition stopped ($error); try again or use text.") }
+                override fun onError(error: Int) { if (session == generation) status("Speech recognition stopped ($error); try again or use text.") }
                 override fun onResults(results: Bundle?) {
                     val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    if (session != generation) return
+                    val confidence = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)?.firstOrNull()
+                    if (confidence != null && confidence >= 0f && confidence < 0.65f) {
+                        status("I am not sure what you said. Please try again or use text.")
+                        return
+                    }
                     if (text == null) status("No speech recognized.") else result(text)
                 }
                 override fun onPartialResults(partialResults: Bundle?) = Unit // never execute partials
@@ -46,6 +54,6 @@ class SpeechAdapters(private val context: Context, private val result: (String) 
             })
         }
     }
-    fun stop() { recognizer?.cancel(); tts?.stop() }
-    fun close() { recognizer?.destroy(); recognizer = null; tts?.shutdown(); tts = null }
+    fun stop() { generation++; recognizer?.cancel(); tts?.stop() }
+    fun close() { generation++; recognizer?.destroy(); recognizer = null; tts?.shutdown(); tts = null }
 }

@@ -18,6 +18,8 @@ object UpdateSecurity {
             verifier.verify(signature)
         }
     } catch (_: Exception) { false }
+    fun sameSigner(installed: ByteArray, candidate: ByteArray): Boolean =
+        installed.isNotEmpty() && candidate.isNotEmpty() && MessageDigest.isEqual(installed, candidate)
     fun validVersion(candidate: Long, installed: Long) = candidate > installed && candidate > 0
     fun validSequence(sequence: Long, digest: String, previous: Long, previousDigest: String?): Boolean =
         sequence > 0 && (sequence > previous || (sequence == previous && digest == previousDigest))

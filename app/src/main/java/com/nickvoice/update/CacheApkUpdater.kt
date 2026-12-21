@@ -33,7 +33,6 @@ data class VerifiedApk internal constructor(val file: File, val release: Verifie
 class CacheApkUpdater(
     private val context: Context,
     private val allowedHosts: Set<String>,
-    private val pinnedSignerSha256: String, // trusted build configuration, never remote metadata
     private val maxBytes: Long = 200L * 1024 * 1024
 ) {
     private val mutex = Mutex()
@@ -43,7 +42,6 @@ class CacheApkUpdater(
         var finalized: File? = null
         try { withContext(Dispatchers.IO) {
             require(release.sha256.matches(Regex("[0-9a-fA-F]{64}")))
-            require(pinnedSignerSha256.matches(Regex("[0-9a-fA-F]{64}")))
             val url = URL(release.apkUrl)
             require(url.protocol == "https" && url.userInfo == null && (url.port == -1 || url.port == 443))
             require(url.host.lowercase() in allowedHosts.map { it.lowercase() }.toSet())
@@ -107,13 +105,17 @@ class CacheApkUpdater(
         val info = context.packageManager.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
             ?: error("Invalid APK archive")
         require(info.packageName == context.packageName && info.longVersionCode == release.versionCode)
-        val signing = info.signingInfo ?: error("Missing signing information")
-        // This reference deliberately rejects multiple signers and rotations rather than guessing.
-        require(!signing.hasMultipleSigners())
+        val candidate = singleSigner(info.signingInfo)
+        @Suppress("DEPRECATION")
+        val installed = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+        require(UpdateSecurity.sameSigner(singleSigner(installed.signingInfo), candidate)) { "Unexpected APK signer" }
+    }
+
+    private fun singleSigner(signing: android.content.pm.SigningInfo?): ByteArray {
+        require(signing != null && !signing.hasMultipleSigners()) { "Unsupported APK signer" }
         val history = signing.signingCertificateHistory ?: error("Missing signing certificate")
-        require(history.size == 1)
-        val signer = MessageDigest.getInstance("SHA-256").digest(history.single().toByteArray())
-        require(MessageDigest.isEqual(signer, hexBytes(pinnedSignerSha256))) { "Unexpected APK signer" }
+        require(history.size == 1) { "Signing key rotation is not supported" }
+        return history.single().toByteArray()
     }
 
     /** Call only in response to a fresh user tap. Never auto-retry after settings. */
@@ -135,7 +137,6 @@ class CacheApkUpdater(
     fun openInstallPermissionSettings(activity: Activity) {
         activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")))
     }
-    private fun hexBytes(value: String): ByteArray = value.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 }
 sealed interface InstallLaunch {
     data object Submitted : InstallLaunch // not proof of installation

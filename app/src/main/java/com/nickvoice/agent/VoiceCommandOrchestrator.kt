@@ -10,6 +10,7 @@ import kotlinx.coroutines.sync.withLock
 // reject unknown keys, invalid lengths, unsupported actions and more than MAX_STEPS before execution.
 sealed interface ToolCall {
     data class OpenApp(val packageName: String) : ToolCall
+    data class OpenProfile(val packageName: String) : ToolCall
     data class Click(val packageName: String, val viewId: String) : ToolCall
     data class Scroll(val packageName: String, val viewId: String) : ToolCall
     data class Type(val packageName: String, val viewId: String, val text: String) : ToolCall
@@ -59,7 +60,10 @@ class VoiceCommandOrchestrator(
                 currentCoroutineContext().ensureActive()
                 val result = executor.execute(step)
                 feedback.step(index, result)
-                if (result !is ToolResult.Accepted) { feedback.done("Stopped; check the action status."); return@withLock }
+                if (result !is ToolResult.Accepted) {
+                    val reason = when (result) { is ToolResult.Failed -> result.reason; is ToolResult.NeedsUser -> result.reason; else -> "Action not verified." }
+                    feedback.done(reason); return@withLock
+                }
             }
             feedback.done("Actions submitted. Check the result in the target app.")
         } catch (e: CancellationException) {

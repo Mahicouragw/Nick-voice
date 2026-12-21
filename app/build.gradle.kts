@@ -18,7 +18,6 @@ android {
         buildConfigField("String", "UPDATE_METADATA_URL", quotedConfig("NICK_UPDATE_METADATA_URL"))
         buildConfigField("String", "UPDATE_HOST", quotedConfig("NICK_UPDATE_HOST"))
         buildConfigField("String", "UPDATE_PUBLIC_KEY", quotedConfig("NICK_UPDATE_PUBLIC_KEY"))
-        buildConfigField("String", "UPDATE_SIGNER_SHA256", quotedConfig("NICK_UPDATE_SIGNER_SHA256"))
     }
     buildFeatures { compose = true; buildConfig = true }
     composeOptions { kotlinCompilerExtensionVersion = "1.5.15" }

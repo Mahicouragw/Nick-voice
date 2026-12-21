@@ -6,3 +6,9 @@
 - [ ] With a controlled **private** signed release build, configured trust roots and a newer APK signed with the same app key, check notes, download, private-cache location, hash and signer checks, unknown-sources permission denial, return without auto-install, explicit installer tap, approval and cancellation. Verify installed version independently.
 - [ ] Reject wrong metadata signature, package, hash, signer, version, expired and replayed metadata, redirect and oversized/incomplete downloads. Disconnect mid-download and cancel; discard a downloaded APK before installer handoff; inspect private cache via a debuggable test build. Process-kill, cache eviction and abandoned installer should not cause unsafe installation; stale files eventually disappear without deleting an active installer file.
 - [ ] Test at least Pixel and major target OEM devices with Doze/battery restrictions, task removal, force-stop, reboot, rotation and process death. Foreground-only speech must stop in background; no claim of always-on wake or automatic background recovery. Record OS/device/provider versions and bugs before release.
+
+## Instagram and multi-step smoke test
+
+- [ ] Install Instagram and sign in. Enable Nick Voice Accessibility, then use push-to-talk: “open Instagram and go to my profile.” Verify the app opens, only a unique visible profile control is selected, and no payment, message, permission or other action occurs. Test Facebook, misspellings, duplicate app labels and accessibility disabled. UI versions differ; record when profile matching fails.
+- [ ] Try unsupported or dangerous chains and background conversation: they must not execute. Confirm no always-on listening is advertised. Try Stop while the app remains in foreground and test cancellation at each step.
+- [ ] With independently signed test releases, reject mismatched, rotated and multi-signing certificates and verify Android installer independently rejects incompatible keys.

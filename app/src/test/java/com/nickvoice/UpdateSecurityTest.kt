@@ -8,6 +8,11 @@ import java.security.KeyPairGenerator
 import java.security.Signature
 
 class UpdateSecurityTest {
+    @Test fun signerMustMatchInstalledCertificate() {
+        assertTrue(UpdateSecurity.sameSigner(byteArrayOf(1, 2), byteArrayOf(1, 2)))
+        assertFalse(UpdateSecurity.sameSigner(byteArrayOf(1, 2), byteArrayOf(1, 3)))
+        assertFalse(UpdateSecurity.sameSigner(byteArrayOf(), byteArrayOf()))
+    }
     @Test fun digestAndVersion() {
         val sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         assertTrue(UpdateSecurity.matchesSha256("abc".toByteArray(), sha))

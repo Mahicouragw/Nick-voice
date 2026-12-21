@@ -8,6 +8,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.nickvoice.agent.ToolCall
 import com.nickvoice.agent.ToolExecutor
 import com.nickvoice.agent.ToolResult
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -39,6 +40,7 @@ class AccessibilityActionExecutor(private val service: NickAccessibilityService)
                 service.startActivity(launch)
                 ToolResult.Accepted("Launch requested; verify the app opened.")
             }
+            is ToolCall.OpenProfile -> openProfile(step.packageName)
             is ToolCall.Click -> act(step.packageName, step.viewId, AccessibilityNodeInfo.ACTION_CLICK, null)
             is ToolCall.Scroll -> act(step.packageName, step.viewId, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null)
             is ToolCall.Type -> edit(step.packageName, step.viewId, step.text)
@@ -47,6 +49,38 @@ class AccessibilityActionExecutor(private val service: NickAccessibilityService)
         }
     } catch (_: SecurityException) { ToolResult.NeedsUser("Permission denied.") }
       catch (_: IllegalStateException) { ToolResult.Failed("The screen is no longer available.") }
+    }
+
+    // Re-query the active window; never click another app or move TalkBack focus.
+    private suspend fun openProfile(pkg: String): ToolResult {
+        repeat(30) {
+            val root = service.rootInActiveWindow
+            if (root != null) {
+                try {
+                    if (root.packageName?.toString() == pkg) {
+                        val nodes = root.findAccessibilityNodeInfosByText("profile")
+                        try {
+                            val labels = setOf("profile", "my profile", "your profile")
+                            val matches = nodes.filter { n ->
+                                n.packageName?.toString() == pkg && n.isVisibleToUser && n.isEnabled && !n.isPassword && n.isClickable &&
+                                    (n.text?.toString()?.trim()?.lowercase() in labels || n.contentDescription?.toString()?.trim()?.lowercase() in labels)
+                            }
+                            if (matches.size > 1) return ToolResult.NeedsUser("Multiple profile controls found. Please open your profile manually.")
+                            if (matches.size == 1) {
+                                val node = matches.single()
+                                if (!node.refresh() || !node.isVisibleToUser || !node.isEnabled || !node.isClickable || node.isPassword || node.packageName?.toString() != pkg ||
+                                    (node.text?.toString()?.trim()?.lowercase() !in labels && node.contentDescription?.toString()?.trim()?.lowercase() !in labels))
+                                    return ToolResult.NeedsUser("The screen changed. Please try again.")
+                                return if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) ToolResult.Accepted("Profile action submitted; check the screen.")
+                                else ToolResult.NeedsUser("Could not open profile. Please select it manually.")
+                            }
+                        } finally { nodes.forEach { it.recycle() } }
+                    }
+                } finally { root.recycle() }
+            }
+            delay(300)
+        }
+        return ToolResult.NeedsUser("Profile control not found. Check that you are signed in, then open it manually.")
     }
 
     private fun edit(pkg: String, id: String, text: String): ToolResult {

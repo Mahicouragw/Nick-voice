@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import com.nickvoice.accessibility.NickAccessibilityService
+import com.nickvoice.accessibility.AccessibilityActionExecutor
 import com.nickvoice.agent.*
 import com.nickvoice.update.*
 import kotlinx.coroutines.*
@@ -28,21 +29,24 @@ class MainActivity : ComponentActivity() {
     private var command by mutableStateOf("")
     private var language by mutableStateOf("en-IN")
     private var audit by mutableStateOf(listOf<String>())
-    private var confirmation by mutableStateOf<String?>(null)
-    private var answer: CompletableDeferred<Boolean>? = null
     private var task: Job? = null
     private var updateJob: Job? = null
     private var updateState by mutableStateOf<UpdateState>(UpdateState.Idle)
     private var release: VerifiedRelease? = null
     private var verified: VerifiedApk? = null
     private lateinit var speech: SpeechAdapters
-    private val updater by lazy { CacheApkUpdater(applicationContext, setOf(BuildConfig.UPDATE_HOST), BuildConfig.UPDATE_SIGNER_SHA256) }
+    private val updater by lazy { CacheApkUpdater(applicationContext, setOf(BuildConfig.UPDATE_HOST)) }
     private val microphone = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) speech.listen(language) else message = "Microphone permission denied; use text."
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        speech = SpeechAdapters(this, { command = it; message = "Review the recognized command, then tap Run." }, { message = it })
+        speech = SpeechAdapters(this, { recognized ->
+            command = recognized
+            val text = CommandRouter.wakeCommand(recognized, pushToTalk = true)
+            if (text != null && text.lowercase(Locale.ROOT) in setOf("stop", "sleep", "stop listening")) stopTask()
+            else if (text != null) runCommand(text)
+        }, { message = it })
         lifecycleScope.launch(Dispatchers.IO) {
             val prefs = getSharedPreferences("update_lease", MODE_PRIVATE)
             val path = prefs.getString("path", null)
@@ -61,22 +65,38 @@ class MainActivity : ComponentActivity() {
     override fun onStop() { speech.stop(); super.onStop() }
     override fun onDestroy() { stopTask(); updateJob?.cancel(); speech.close(); super.onDestroy() }
     private fun stopTask() {
-        answer?.complete(false); answer = null; confirmation = null
         task?.cancel(); task = null; speech.stop(); message = "Stopped; an action already sent may have completed."
     }
     private fun record(value: String) { audit = (audit + value).takeLast(20) }
     @Suppress("DEPRECATION")
-    private fun runCommand() {
+    private fun installedApps(): List<AppChoice> {
+        val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = packageManager.queryIntentActivities(query, 0).map {
+            AppChoice(it.loadLabel(packageManager).toString(), it.activityInfo.packageName)
+        }.toMutableList()
+        // Explicit package visibility also covers common apps on devices with unusual launchers.
+        listOf("com.instagram.android", "com.facebook.katana", "com.google.android.youtube").forEach { pkg ->
+            try {
+                val info = packageManager.getApplicationInfo(pkg, 0)
+                if (packageManager.getLaunchIntentForPackage(pkg) != null)
+                    apps.add(AppChoice(packageManager.getApplicationLabel(info).toString(), pkg))
+            } catch (_: PackageManager.NameNotFoundException) { }
+        }
+        return apps.distinctBy { it.packageName }
+    }
+    private fun runCommand(input: String = command) {
         if (task?.isActive == true) { message = "Stop the current task first."; return }
-        val input = command
         task = lifecycleScope.launch {
-            val name = CommandRouter.appName(input)
-            if (name == null) { message = "Try: open [app name]. Other commands are not yet supported."; return@launch }
-            val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val apps = packageManager.queryIntentActivities(main, 0).filter { it.loadLabel(packageManager).toString().equals(name, ignoreCase = true) }
-            if (apps.size != 1) { message = "App not found or ambiguous; use its exact name."; return@launch }
-            val pkg = apps.single().activityInfo.packageName
-            val plan = Plan(listOf(ToolCall.OpenApp(pkg)), 1.0)
+            val request = CommandRouter.parse(input)
+            if (request == null) { message = "Try: open Instagram and go to profile."; speech.speak(message, Locale.forLanguageTag(language)); return@launch }
+            val app = when (val match = CommandRouter.match(request.appName, installedApps())) {
+                is AppMatch.Found -> match.app
+                is AppMatch.Ambiguous -> { message = "Which app? " + match.choices.joinToString { it.label }; speech.speak(message, Locale.forLanguageTag(language)); return@launch }
+                AppMatch.Missing -> { message = "I could not find ${request.appName} among installed apps. Check the name or installation."; speech.speak(message, Locale.forLanguageTag(language)); return@launch }
+            }
+            val steps = mutableListOf<ToolCall>(ToolCall.OpenApp(app.packageName))
+            if (request.profile) steps.add(ToolCall.OpenProfile(app.packageName))
+            val plan = Plan(steps, 1.0)
             val feedback = object : Feedback {
                 override fun clarification(message: String) { this@MainActivity.message = message }
                 override fun step(index: Int, result: ToolResult) { record("Step ${index + 1}: ${result::class.simpleName}") }
@@ -84,18 +104,19 @@ class MainActivity : ComponentActivity() {
             }
             val orchestrator = VoiceCommandOrchestrator(
                 object : Planner { override suspend fun plan(finalTranscript: String, locale: String) = plan },
-                SafePolicy(setOf(pkg)),
-                object : ConsentGate { override suspend fun confirm(step: ToolCall): Boolean {
-                    val deferred = CompletableDeferred<Boolean>(); answer = deferred
-                    confirmation = "Open $name ($pkg)?"
-                    return try { deferred.await() } finally { confirmation = null; answer = null }
-                } },
+                SafePolicy(setOf(app.packageName)),
+                object : ConsentGate { override suspend fun confirm(step: ToolCall) = false },
                 object : ToolExecutor { override suspend fun execute(step: ToolCall): ToolResult {
-                    val intent = packageManager.getLaunchIntentForPackage(pkg) ?: return ToolResult.NeedsUser("App is unavailable.")
-                    return try { startActivity(intent); ToolResult.Accepted("Launch requested.") }
-                    catch (_: Exception) { ToolResult.Failed("Could not launch app.") }
+                    if (step is ToolCall.OpenApp) {
+                        val intent = packageManager.getLaunchIntentForPackage(step.packageName) ?: return ToolResult.NeedsUser("App is unavailable.")
+                        return try { startActivity(intent); ToolResult.Accepted("Launch requested.") }
+                        catch (_: Exception) { ToolResult.Failed("Could not launch app.") }
+                    }
+                    val service = NickAccessibilityService.connected.value ?: return ToolResult.NeedsUser("App launch requested. Enable Nick Voice in Accessibility settings to open a profile automatically.")
+                    return AccessibilityActionExecutor(service).execute(step)
                 } }, feedback
             )
+            message = "Opening ${app.label}"
             orchestrator.runFinalCommand(input, language)
         }
     }
@@ -163,7 +184,7 @@ class MainActivity : ComponentActivity() {
         val service by NickAccessibilityService.connected.collectAsState()
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Nick Voice", style = MaterialTheme.typography.headlineMedium)
-            Text("Foreground push-to-talk. Review speech before running. Only opening apps is currently supported.")
+            Text("Push to talk, then say: open Instagram and go to profile. Voice commands run immediately.")
             Text("Accessibility service: ${if (service == null) "off" else "connected"}")
             OutlinedButton(onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text("Accessibility settings") }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -186,11 +207,6 @@ class MainActivity : ComponentActivity() {
             UpdatePanel(updateState, ::checkUpdates, ::downloadUpdate, { updateJob?.cancel() }, ::discardUpdate, ::installUpdate, {
                 try { updater.openInstallPermissionSettings(this@MainActivity) } catch (_: Exception) { updateState = UpdateState.Error("Install settings unavailable.") }
             })
-        }
-        confirmation?.let { prompt ->
-            AlertDialog(onDismissRequest = { answer?.complete(false) }, title = { Text("Confirm action") }, text = { Text(prompt) },
-                confirmButton = { TextButton(onClick = { answer?.complete(true) }) { Text("Confirm") } },
-                dismissButton = { TextButton(onClick = { answer?.complete(false) }) { Text("Cancel") } })
         }
     }
 }
