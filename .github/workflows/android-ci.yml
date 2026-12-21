@@ -7,19 +7,27 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Unit tests and debug APK
-        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+        shell: bash
+        run: |
+          set +e
+          ./gradlew --no-daemon testDebugUnitTest assembleDebug > build-output.log 2>&1
+          result=$?
+          cat build-output.log
+          if [ "$result" -ne 0 ]; then
+            python3 -c 'from pathlib import Path; lines=Path("build-output.log").read_text(errors="replace").splitlines(); matched=[x for x in lines if "error:" in x.lower() or x.startswith("e: ")]; text="\n".join(matched[-30:] or lines[-40:]); print("::error::" + text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
+          fi
+          exit "$result"
       - uses: actions/upload-artifact@v4
         with:
           name: nick-voice-debug
