@@ -18,6 +18,11 @@ jobs:
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Unit tests and debug APK
+        env:
+          NICK_UPDATE_METADATA_URL: ${{ vars.NICK_UPDATE_METADATA_URL }}
+          NICK_UPDATE_HOST: ${{ vars.NICK_UPDATE_HOST }}
+          NICK_UPDATE_PUBLIC_KEY: ${{ vars.NICK_UPDATE_PUBLIC_KEY }}
+          NICK_UPDATE_SIGNER_SHA256: ${{ vars.NICK_UPDATE_SIGNER_SHA256 }}
         shell: bash
         run: |
           set +e

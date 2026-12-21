@@ -25,6 +25,20 @@ class UpdateSecurityTest {
         assertFalse(UpdateSecurity.verifyMetadataSignature("changed".toByteArray(), signature, keys.public.encoded))
         assertFalse(UpdateSecurity.verifyMetadataSignature(payload, signature, byteArrayOf(1)))
     }
+    @Test fun discardNeverDeletesAnActiveOrUnrelatedFile() {
+        val root = Files.createTempDirectory("nick-discard").toFile()
+        val outside = Files.createTempFile("nick-outside", ".apk").toFile()
+        try {
+            val apk = root.resolve("update.apk").apply { writeText("x") }
+            val partial = root.resolve("download.part").apply { writeText("x") }
+            assertFalse(UpdateSecurity.discardUnleasedApk(apk, root, setOf(apk.canonicalPath)))
+            assertTrue(apk.exists())
+            assertFalse(UpdateSecurity.discardUnleasedApk(partial, root, emptySet()))
+            assertFalse(UpdateSecurity.discardUnleasedApk(outside, root, emptySet()))
+            assertTrue(UpdateSecurity.discardUnleasedApk(apk, root, emptySet()))
+            assertFalse(apk.exists())
+        } finally { root.deleteRecursively(); outside.delete() }
+    }
     @Test fun cleanupOnlyTargetsOldInactiveCacheFiles() {
         val root = Files.createTempDirectory("nick-clean").toFile()
         try {

@@ -126,6 +126,19 @@ class MainActivity : ComponentActivity() {
             catch (e: Exception) { updateState = UpdateState.Error(e.message ?: "Download failed") }
         }
     }
+    private fun discardUpdate() {
+        val apk = verified ?: return
+        val lease = getSharedPreferences("update_lease", MODE_PRIVATE)
+        val leasedPath = lease.getString("path", null)
+        val active = if (leasedPath != null && lease.getLong("until", 0) > System.currentTimeMillis()) setOf(leasedPath) else emptySet()
+        if (UpdateSecurity.discardUnleasedApk(apk.file, File(cacheDir, "updates"), active) || !apk.file.exists()) {
+            verified = null
+            val r = release
+            updateState = if (r == null) UpdateState.Idle else UpdateState.Available(r.versionName, r.changelog)
+        } else {
+            message = "Cannot discard an update while the installer may be using it."
+        }
+    }
     private fun installUpdate() {
         val apk = verified ?: run { updateState = UpdateState.Error("Update file unavailable; download again."); return }
         // Preserve the file while the external installer may be reading it. Expiry is a cleanup grace, not proof of completion.
@@ -137,7 +150,12 @@ class MainActivity : ComponentActivity() {
         when (updater.install(this, apk)) {
             InstallLaunch.Submitted -> updateState = UpdateState.InstallerOpened
             InstallLaunch.PermissionRequired -> { lease.edit().clear().apply(); updateState = UpdateState.PermissionRequired }
-            InstallLaunch.Missing -> { lease.edit().clear().apply(); updateState = UpdateState.Error("Update file missing; download again.") }
+            InstallLaunch.Missing -> {
+                lease.edit().clear().apply()
+                UpdateSecurity.discardUnleasedApk(apk.file, File(cacheDir, "updates"), emptySet())
+                verified = null
+                updateState = UpdateState.Error("Update is missing or expired; check again.")
+            }
             InstallLaunch.Unavailable -> { lease.edit().clear().apply(); apk.file.delete(); verified = null; updateState = UpdateState.Error("Installer unavailable.") }
         }
     }
@@ -165,7 +183,7 @@ class MainActivity : ComponentActivity() {
             Text("Execution log", style = MaterialTheme.typography.titleMedium)
             audit.forEach { Text(it) }
             HorizontalDivider()
-            UpdatePanel(updateState, ::checkUpdates, ::downloadUpdate, { updateJob?.cancel() }, ::installUpdate, {
+            UpdatePanel(updateState, ::checkUpdates, ::downloadUpdate, { updateJob?.cancel() }, ::discardUpdate, ::installUpdate, {
                 try { updater.openInstallPermissionSettings(this@MainActivity) } catch (_: Exception) { updateState = UpdateState.Error("Install settings unavailable.") }
             })
         }

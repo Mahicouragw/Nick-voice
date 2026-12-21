@@ -9,8 +9,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
-// ViewModel owns the download Job, throttles progress updates, handles permissions and persists
-// the installer lease. Pass stable state; do not recreate the panel to announce progress.
+// Pass stable state; do not force accessibility focus or announce every progress update.
 sealed interface UpdateState {
     data object Idle : UpdateState
     data object Checking : UpdateState
@@ -23,7 +22,7 @@ sealed interface UpdateState {
 }
 @Composable
 fun UpdatePanel(state: UpdateState, check: () -> Unit, download: () -> Unit,
-                cancel: () -> Unit, install: () -> Unit, openSettings: () -> Unit) {
+                cancel: () -> Unit, discard: () -> Unit, install: () -> Unit, openSettings: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Update to latest version", style = MaterialTheme.typography.titleLarge)
         when (state) {
@@ -41,11 +40,16 @@ fun UpdatePanel(state: UpdateState, check: () -> Unit, download: () -> Unit,
                 else LinearProgressIndicator(progress = { state.percent.coerceIn(0, 100) / 100f }, modifier = Modifier.fillMaxWidth())
                 OutlinedButton(onClick = cancel) { Text("Cancel download") }
             }
-            UpdateState.Ready -> { Status("Update verified and ready."); Button(onClick = install) { Text("Install update") } }
+            UpdateState.Ready -> {
+                Status("Update verified and ready.")
+                Button(onClick = install) { Text("Install update") }
+                OutlinedButton(onClick = discard) { Text("Discard download") }
+            }
             UpdateState.PermissionRequired -> {
                 Status("Allow installs from this app in system settings, then return and tap Install again.")
                 Button(onClick = openSettings) { Text("Open install settings") }
                 OutlinedButton(onClick = install) { Text("Install update") }
+                OutlinedButton(onClick = discard) { Text("Discard download") }
             }
             UpdateState.InstallerOpened -> Status("Installer opened. Installation is not yet confirmed.")
             is UpdateState.Error -> { Status(state.message); Button(onClick = check) { Text("Try again") } }

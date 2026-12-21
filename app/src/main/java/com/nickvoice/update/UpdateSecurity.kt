@@ -27,6 +27,13 @@ object UpdateSecurity {
         val expected = expectedHex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
         return MessageDigest.isEqual(digest, expected)
     }
+    /** Only discard a finalized, unleased APK directly under our update cache. */
+    fun discardUnleasedApk(file: File, root: File, activePaths: Set<String>): Boolean {
+        val canonical = runCatching { file.canonicalFile }.getOrNull() ?: return false
+        if (canonical.parentFile != root.canonicalFile || canonical.path != file.absoluteFile.path ||
+            !file.name.endsWith(".apk") || canonical.path in activePaths || !file.isFile) return false
+        return file.delete()
+    }
     fun isStaleCacheFile(file: File, root: File, activePaths: Set<String>, cutoff: Long): Boolean {
         val canonical = runCatching { file.canonicalFile }.getOrNull() ?: return false
         return canonical.parentFile == root.canonicalFile && canonical.path == file.absoluteFile.path && file.isFile &&
