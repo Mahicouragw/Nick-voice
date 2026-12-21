@@ -1,0 +1,224 @@
+/**
+ * The loop.
+ *
+ * Skydive is not a request/response chat — it is a stream: it watches, acts,
+ * watches again, and keeps talking while it works. This runner is the same
+ * shape, minus the WebRTC:
+ *
+ *   observe → plan → gate → act → observe → (repair) → …
+ *
+ * Everything the user can see (words, taps, screens, approval prompts) comes
+ * out as a typed AgentEvent, so the UI is a pure function of the event stream.
+ */
+import type { Action, AgentEvent, AuditEntry, Device, Observation, PendingConfirm, Screen } from '../types.ts';
+import { hashScreen } from '../device/simulator.ts';
+import { describeAction, screenDigest } from '../text.ts';
+import { DEFAULT_SAFETY, gate, type SafetyConfig } from './safety.ts';
+import type { PlanContext, Planner } from './planner.ts';
+
+export interface ToolResult {
+  note: string;
+  data?: unknown;
+  say?: string;
+  /** extra steps the tool wants run, e.g. show the fetched page in the browser */
+  actions?: Action[];
+}
+
+export type ToolRunner = (name: string, args: Record<string, unknown>, screen: Screen) => Promise<ToolResult>;
+
+export interface RunnerOptions {
+  device: Device;
+  planner: Planner;
+  tools?: ToolRunner;
+  safety?: SafetyConfig;
+  onEvent?: (e: AgentEvent) => void;
+  /** called for commit actions; returning false aborts the run */
+  approve?: (p: PendingConfirm) => Promise<boolean>;
+  memory?: string[];
+  media?: () => import('../types.ts').MediaFile[];
+  maxSteps?: number;
+  signal?: AbortSignal;
+}
+
+export interface RunResult {
+  ok: boolean;
+  said: string[];
+  steps: number;
+  stopped?: string;
+  audit: AuditEntry[];
+  screen: Screen;
+}
+
+let confirmSeq = 0;
+
+export class AgentRunner {
+  private audit: AuditEntry[] = [];
+  private confirmsUsed = 0;
+  private steps = 0;
+  private said: string[] = [];
+  private screen: Screen;
+
+  constructor(private o: RunnerOptions) {
+    this.screen = o.device.observe();
+  }
+
+  private emit(e: AgentEvent) {
+    this.o.onEvent?.(e);
+  }
+
+  private say(text: string) {
+    if (!text) return;
+    this.said.push(text);
+    this.emit({ type: 'assistant', text, at: Date.now() });
+  }
+
+  private get safety(): SafetyConfig {
+    return { ...DEFAULT_SAFETY, ...(this.o.safety ?? {}) };
+  }
+
+  async run(goal: string): Promise<RunResult> {
+    const safety = this.safety;
+    const maxSteps = this.o.maxSteps ?? safety.maxSteps;
+    const ctxBase: Omit<PlanContext, 'screen'> = {
+      goal,
+      history: this.audit,
+      memory: this.o.memory ?? [],
+      media: this.o.media?.() ?? [],
+      done: [],
+    };
+
+    this.emit({ type: 'user', text: goal, at: Date.now() });
+
+    let plan = await this.o.planner.plan({ ...ctxBase, screen: this.screen });
+    this.say(plan.say);
+    let queue: Action[] = [...plan.steps];
+
+    if (!queue.length) {
+      this.emit({ type: 'done', text: 'nothing to do', at: Date.now() });
+      return { ok: plan.steps.length === 0, said: this.said, steps: 0, audit: this.audit, screen: this.screen };
+    }
+
+    let failures = 0;
+
+    while (queue.length) {
+      if (this.o.signal?.aborted) return this.finish(false, 'stopped by user');
+      if (this.steps >= maxSteps) return this.finish(false, `hit the ${maxSteps}-step safety cap`);
+
+      const action = queue.shift()!;
+
+      // ---- verbs the runtime owns, not the device -------------------------
+      if (action.verb === 'say') {
+        this.say(action.text);
+        continue;
+      }
+      if (action.verb === 'cancel') {
+        this.say(action.reason);
+        return this.finish(false, action.reason);
+      }
+      if (action.verb === 'hangup') {
+        this.emit({ type: 'done', text: 'session ended', at: Date.now() });
+        return this.finish(true, 'hangup');
+      }
+      if (action.verb === 'tool') {
+        if (!this.o.tools) continue;
+        this.emit({ type: 'tool', text: action.name, at: Date.now() });
+        try {
+          const res = await this.o.tools(action.name, action.args, this.screen);
+          this.emit({ type: 'thought', text: res.note, data: res.data, at: Date.now() });
+          if (res.say) this.say(res.say);
+          if (res.actions?.length) queue = [...res.actions, ...queue];
+        } catch (err) {
+          const note = `${action.name} failed: ${(err as Error).message}`;
+          this.emit({ type: 'error', text: note, at: Date.now() });
+          failures++;
+        }
+        continue;
+      }
+
+      // ---- safety gate ----------------------------------------------------
+      const verdict = gate(action, this.screen, safety, this.confirmsUsed);
+      if (verdict.allow === false) {
+        this.emit({ type: 'error', text: verdict.reason, at: Date.now() });
+        this.say(verdict.reason);
+        return this.finish(false, verdict.reason);
+      }
+      if (verdict.allow === 'confirm') {
+        this.confirmsUsed++;
+        const pending: PendingConfirm = {
+          id: `c${++confirmSeq}`,
+          reason: verdict.reason,
+          screenTitle: this.screen.title,
+          detail: describeAction(action),
+        };
+        this.emit({ type: 'confirm', confirm: pending, at: Date.now() });
+        const ok = this.o.approve ? await this.o.approve(pending) : false;
+        if (!ok) {
+          this.say('Okay, cancelled — nothing was sent.');
+          this.emit({ type: 'done', text: 'cancelled at confirmation', at: Date.now() });
+          return this.finish(false, 'cancelled at confirmation');
+        }
+        this.emit({ type: 'thought', text: 'approved by you', at: Date.now() });
+      }
+
+      // ---- act ------------------------------------------------------------
+      this.steps++;
+      this.emit({ type: 'action', action, text: describeAction(action), at: Date.now() });
+      const res = await this.o.device.execute(action);
+      this.screen = res.screen;
+      this.record(action, res);
+      this.emit({ type: 'observation', observation: res, text: res.note, at: Date.now() });
+      if (res.changed) this.emit({ type: 'screen', screen: res.screen, at: Date.now() });
+
+      if (!res.ok) {
+        failures++;
+        const context: PlanContext = {
+          ...ctxBase,
+          screen: this.screen,
+          lastFailure: `${describeAction(action)} → ${res.note}`,
+          done: this.audit.slice(-8).map((a) => a.detail),
+        };
+        const repaired = await this.o.planner.repair(context);
+        if (repaired?.say) this.say(repaired.say);
+        if (repaired?.steps?.length) {
+          queue = [...repaired.steps];
+        } else {
+          this.emit({ type: 'error', text: res.note, at: Date.now() });
+          return this.finish(false, `could not continue: ${res.note}`);
+        }
+      }
+      if (failures > 5) return this.finish(false, 'too many failed steps in a row');
+    }
+
+    return this.finish(true, undefined);
+  }
+
+  private record(action: Action, res: Observation) {
+    this.audit.push({
+      at: Date.now(),
+      verb: action.verb,
+      detail: describeAction(action),
+      ok: res.ok,
+      note: res.note,
+      screenHash: res.screenHash ?? hashScreen(this.screen),
+    });
+  }
+
+  private finish(ok: boolean, stopped?: string): RunResult {
+    if (ok && !stopped) {
+      const last = this.audit[this.audit.length - 1];
+      if (last) this.say(`Done — ${last.note}.`);
+    }
+    this.emit({
+      type: 'done',
+      text: stopped ?? (ok ? 'done' : 'stopped'),
+      data: { steps: this.steps, confirms: this.confirmsUsed },
+      at: Date.now(),
+    });
+    return { ok, said: this.said, steps: this.steps, stopped, audit: this.audit, screen: this.screen };
+  }
+}
+
+/** Handy for the UI: the screen as the model would see it. */
+export function digest(screen: Screen): string {
+  return screenDigest(screen);
+}

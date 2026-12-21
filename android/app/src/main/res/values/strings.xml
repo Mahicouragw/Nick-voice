@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Nick Bridge</string>
+    <string name="accessibility_description">Lets Nick read the screen and tap in your apps while a session is running. Turn it off when you are done.</string>
+</resources>

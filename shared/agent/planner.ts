@@ -1,0 +1,283 @@
+/**
+ * Planners.
+ *
+ * Two of them, same interface, chosen at runtime:
+ *   OfflinePlanner — recipes + heuristics. No key, no network, ~1ms.
+ *   LlmPlanner     — any OpenAI-compatible endpoint (Groq / Gemini / OpenRouter
+ *                    free tiers, or a local Ollama). Sees the screen digest and
+ *                    returns a step list; can repair a failed step.
+ *
+ * The offline planner runs FIRST even when a model is configured. A known task
+ * should never cost a token or a second.
+ */
+import type { Action, MediaFile, Screen } from '../types.ts';
+import type { AuditEntry } from '../types.ts';
+import { matchRecipe, type RecipeContext } from './recipes.ts';
+import { resolveApp } from '../appmap.ts';
+import { screenDigest } from '../text.ts';
+
+export interface PlanContext {
+  goal: string;
+  screen: Screen;
+  history: AuditEntry[];
+  memory: string[];
+  media: MediaFile[];
+  lastFailure?: string;
+  /** steps already executed in this run */
+  done?: string[];
+}
+
+export interface Plan {
+  say: string;
+  steps: Action[];
+  source: 'recipe' | 'llm' | 'heuristic' | 'none';
+  recipeId?: string;
+}
+
+export interface Planner {
+  name: string;
+  /** true when this planner can look at a failure and produce a new plan */
+  canRepair: boolean;
+  plan(ctx: PlanContext): Promise<Plan>;
+  repair(ctx: PlanContext): Promise<Plan | null>;
+}
+
+/* ------------------------------------------------------------------ offline */
+
+const HELP = [
+  'I can do these without any API key:',
+  '• "open Instagram"',
+  '• "post the latest photo to Instagram with the caption \'sunset\'"',
+  '• "upload VID_1180 to YouTube titled My clip, unlisted"',
+  '• "play lo-fi beats on YouTube"',
+  '• "take a selfie"',
+  '• "browse example.com"',
+  '• "play tic tac toe"',
+  'Add a free Gemini or Groq key in Settings and I can improvise the rest.',
+].join('\n');
+
+export class OfflinePlanner implements Planner {
+  name = 'offline (recipes)';
+  canRepair = false;
+
+  async plan(ctx: PlanContext): Promise<Plan> {
+    const rc: RecipeContext = { media: ctx.media };
+    const hit = matchRecipe(ctx.goal, rc);
+    if (hit) return hit;
+
+    const text = ctx.goal.trim();
+    const url = text.match(/https?:\/\/[^\s"']+/)?.[0];
+    if (url) {
+      return {
+        say: `Opening ${url} in Chrome.`,
+        source: 'heuristic',
+        steps: [
+          { verb: 'tool', name: 'browse', args: { url } },
+          { verb: 'open_app', app: 'com.android.chrome' },
+          { verb: 'deep_link', url },
+        ],
+      };
+    }
+
+    const openMatch = text.match(/\b(?:open|launch|start|go to)\s+(?:the\s+)?([a-z0-9 .-]{2,24}?)(?:\s+app)?$/i);
+    if (openMatch) {
+      const app = resolveApp(openMatch[1]);
+      if (app) {
+        return {
+          say: `Opening ${app.label}.`,
+          source: 'heuristic',
+          steps: [{ verb: 'open_app', app: app.package }],
+        };
+      }
+    }
+
+    if (/\b(what|how|why|who|when|explain|tell me|search|look up)\b/i.test(text)) {
+      const q = text.replace(/^(please\s+)?(search|look up|google|tell me about)\s+/i, '').replace(/\?$/, '');
+      return {
+        say: `Looking that up on the web — “${q}”.`,
+        source: 'heuristic',
+        steps: [
+          { verb: 'tool', name: 'browse', args: { url: `https://duckduckgo.com/html/?q=${encodeURIComponent(q)}` } },
+          { verb: 'open_app', app: 'com.android.chrome' },
+          { verb: 'deep_link', url: `https://duckduckgo.com/html/?q=${encodeURIComponent(q)}` },
+        ],
+      };
+    }
+
+    return {
+      say: `I don't have a recipe for that yet, and no model key is configured.\n${HELP}`,
+      source: 'none',
+      steps: [],
+    };
+  }
+
+  async repair(): Promise<Plan | null> {
+    return null;
+  }
+}
+
+/* ------------------------------------------------------------------ llm */
+
+type ChatFn = (messages: { role: 'system' | 'user' | 'assistant'; content: string }[], opts?: { json?: boolean }) => Promise<string>;
+
+const SYSTEM = `You are Nick, an agent that controls an Android phone by looking at its screen and performing actions.
+You do not chat about what you would do — you emit actions, one screen at a time.
+
+THE SCREEN
+Each turn you get a text dump of the foreground screen: one line per control,
+numbered, with role, label, value, flags (tap = clickable, type = editable,
+SELECTED) and the centre coordinates. The dump is ground truth. Never invent a
+control that is not listed. If the thing you need is not on screen, navigate to
+it first (open_app, deep_link, key "back", or scroll) — never guess a label.
+
+OUTPUT
+Reply with JSON only, no prose, no code fences:
+{"say":"one short sentence to the user","steps":[ ... ]}
+"steps" is an ordered list of actions to run before you get to look again.
+Keep it under 12 steps. Prefer finishing a screen before you ask to look.
+
+ACTIONS (exact shapes)
+{"verb":"tap","target":{"label":"Upload"}}
+{"verb":"long_press","target":{"label":"IMG_2041.jpg"}}
+{"verb":"select","target":{"label":"IMG_2042.jpg"}}          // tick a media tile in a picker
+{"verb":"type","text":"hello"}
+{"verb":"clear"}
+{"verb":"key","key":"back"}                                  // back|home|recents|enter
+{"verb":"scroll","direction":"down","amount":400}
+{"verb":"swipe","from":{"x":200,"y":700},"to":{"x":200,"y":200}}
+{"verb":"open_app","app":"com.instagram.android"}
+{"verb":"deep_link","url":"instagram://camera"}
+{"verb":"wait","ms":400}
+{"verb":"look","note":"check whether the post is live"}
+{"verb":"tool","name":"browse","args":{"url":"https://example.com"}}
+{"verb":"say","text":"I'll need you to enter the password."}
+{"verb":"spotlight","target":{"label":"Settings"},"text":"this one"}
+{"verb":"cancel","reason":"the app is missing a required field"}
+
+RULES
+1. One app is in front at a time. To involve a second app, finish here, carry
+   the selection/artifact, then open_app the second one.
+2. Multi-select always uses "select" per item, then one Next/Share tap.
+3. Publishing, posting, sending, paying, deleting or calling are COMMITTED
+   actions. Do them last, and expect a human confirmation pause. Never try to
+   avoid the pause.
+4. Do not type passwords, card numbers or OTPs. Emit say + cancel instead and
+   ask the human.
+5. If a required field is empty, fill it. If an upload needs a file, use select
+   on a real filename from the media list.
+6. When the goal is achieved, emit a final {"say": ...} and no steps.
+7. If the task is impossible on this screen, say so plainly in "say" and emit
+   {"verb":"cancel","reason":"..."}.
+8. Never repeat an action that just failed. Change approach.`;
+
+export class LlmPlanner implements Planner {
+  name: string;
+  canRepair = true;
+  constructor(private chat: ChatFn, label = 'llm') {
+    this.name = label;
+  }
+
+  private buildUser(ctx: PlanContext, repair: boolean): string {
+    const media = ctx.media
+      .slice(0, 12)
+      .map((m) => `  ${m.id}  ${m.name}  ${m.kind}${m.durationSec ? ` ${m.durationSec}s` : ''}`)
+      .join('\n');
+    const mem = ctx.memory.length ? ctx.memory.slice(-8).map((m) => `  - ${m}`).join('\n') : '  (nothing yet)';
+    const done = ctx.done?.length ? ctx.done.slice(-10).map((d) => `  ${d}`).join('\n') : '  (none)';
+    return [
+      `GOAL: ${ctx.goal}`,
+      '',
+      'SCREEN:',
+      screenDigest(ctx.screen),
+      '',
+      'MEDIA ON THE DEVICE:',
+      media || '  (none)',
+      '',
+      'WHAT I REMEMBER ABOUT THE USER:',
+      mem,
+      '',
+      'ALREADY DONE THIS RUN:',
+      done,
+      repair && ctx.lastFailure ? `\nTHE LAST STEP FAILED: ${ctx.lastFailure}\nPlan a different way. Do not repeat the failed action.` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+
+  private async ask(ctx: PlanContext, repair: boolean): Promise<Plan> {
+    const raw = await this.chat(
+      [
+        { role: 'system', content: SYSTEM },
+        { role: 'user', content: this.buildUser(ctx, repair) },
+      ],
+      { json: true },
+    );
+    return parsePlan(raw);
+  }
+
+  async plan(ctx: PlanContext): Promise<Plan> {
+    return this.ask(ctx, false);
+  }
+
+  async repair(ctx: PlanContext): Promise<Plan | null> {
+    return this.ask(ctx, true);
+  }
+}
+
+export function parsePlan(raw: string): Plan {
+  let text = raw.trim();
+  // tolerate code fences and stray prose around the object
+  text = text.replace(/^```(?:json)?/i, '').replace(/```$/,'').trim();
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start >= 0 && end > start) text = text.slice(start, end + 1);
+  let obj: any;
+  try {
+    obj = JSON.parse(text);
+  } catch {
+    return { say: raw.slice(0, 300), source: 'llm', steps: [] };
+  }
+  const steps: Action[] = Array.isArray(obj.steps) ? obj.steps.filter(isActionLike) : [];
+  return {
+    say: typeof obj.say === 'string' ? obj.say : '',
+    steps,
+    source: 'llm',
+    recipeId: typeof obj.recipeId === 'string' ? obj.recipeId : undefined,
+  };
+}
+
+function isActionLike(a: unknown): a is Action {
+  return !!a && typeof a === 'object' && typeof (a as { verb?: unknown }).verb === 'string';
+}
+
+/**
+ * Recipe first, model second. Returns the model planner when a key exists.
+ * This is the thing that makes the app usable with zero budget and good with a
+ * free key.
+ */
+export class HybridPlanner implements Planner {
+  name: string;
+  canRepair: boolean;
+  constructor(private recipes: Planner, private model?: Planner) {
+    this.canRepair = !!model;
+    this.name = model ? `recipes + ${model.name}` : 'offline (recipes)';
+  }
+
+  async plan(ctx: PlanContext): Promise<Plan> {
+    const quick = await this.recipes.plan(ctx);
+    if (quick.source === 'recipe') return quick;
+    if (this.model) {
+      try {
+        const p = await this.model.plan(ctx);
+        if (p.steps.length || p.say) return p;
+      } catch (err) {
+        return { ...quick, say: `${quick.say}\n\n(the model call failed: ${(err as Error).message})` };
+      }
+    }
+    return quick;
+  }
+
+  async repair(ctx: PlanContext): Promise<Plan | null> {
+    return this.model ? this.model.repair(ctx) : null;
+  }
+}

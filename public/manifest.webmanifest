@@ -1,0 +1,13 @@
+{
+  "name": "Nick — Skydive for phones",
+  "short_name": "Nick",
+  "description": "Talk to your phone. Nick sees the screen, taps in your apps, and asks before anything goes public.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#08080c",
+  "theme_color": "#08080c",
+  "orientation": "portrait-primary",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
