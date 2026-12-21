@@ -71,35 +71,81 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
+      - name: Check out public signing certificate pin
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Download tested debug APK
         uses: actions/download-artifact@v4
         with:
           name: nick-voice-debug
           path: debug-apk
+      - name: Sign with persistent Nick Voice key
+        env:
+          SIGNING_BUNDLE: ${{ secrets.NICK_VOICE_SIGNING_BUNDLE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "$SIGNING_BUNDLE" || ! -f app/signing-certificate.sha256 ]]; then
+            echo '::error::Persistent signing identity is not provisioned; refusing to publish an incompatible APK.'
+            exit 1
+          fi
+          pin="$(tr -d '\r\n' < app/signing-certificate.sha256 | tr '[:upper:]' '[:lower:]')"
+          if [[ ! "$pin" =~ ^[0-9a-f]{64}$ ]]; then
+            echo '::error::Invalid certificate pin.'
+            exit 1
+          fi
+          mapfile -t apks < <(find debug-apk -maxdepth 1 -type f -name '*.apk')
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo '::error::Expected exactly one tested APK.'
+            exit 1
+          fi
+          work="$(mktemp -d "${RUNNER_TEMP}/nick-signing.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          export SIGNING_WORK="$work"
+          python3 -c 'import base64,json,os,pathlib; d=json.loads(os.environ["SIGNING_BUNDLE"]); p=pathlib.Path(os.environ["SIGNING_WORK"]); (p/"signing.p12").write_bytes(base64.b64decode(d["pkcs12"], validate=True)); (p/"password").write_text(d["password"])'
+          unset SIGNING_BUNDLE
+          echo "::add-mask::$(cat "$work/password")"
+          apksigner="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
+          test -x "$apksigner"
+          "$apksigner" sign --ks "$work/signing.p12" --ks-type PKCS12 --ks-key-alias nickvoice \
+            --ks-pass "file:$work/password" --key-pass "file:$work/password" \
+            --out nick-voice-debug.apk "${apks[0]}"
+          "$apksigner" verify --verbose --print-certs nick-voice-debug.apk > "$work/verification.txt"
+          if grep -q '^Signer #2 ' "$work/verification.txt"; then
+            echo '::error::Multiple APK signers are not supported.'
+            exit 1
+          fi
+          actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$work/verification.txt" | tr '[:upper:]' '[:lower:]')"
+          if [[ "$actual" != "$pin" ]]; then
+            echo '::error::APK signer does not match the pinned certificate; refusing to publish.'
+            exit 1
+          fi
+          sha256sum nick-voice-debug.apk
+      - name: Attest the signed APK
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: nick-voice-debug.apk
       - name: Publish direct debug APK download
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t apks < <(find debug-apk -maxdepth 1 -type f -name '*.apk')
-          if [ "${#apks[@]}" -ne 1 ]; then
-            echo '::error::Expected exactly one tested debug APK.'
-            exit 1
-          fi
-          cp -- "${apks[0]}" nick-voice-debug.apk
-          sha256sum nick-voice-debug.apk
           tag="debug-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           gh release create "$tag" nick-voice-debug.apk \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Nick Voice debug build ${GITHUB_RUN_ID}" \
             --prerelease --latest=false \
-            --notes "Debug test build from commit ${GITHUB_SHA}. Not a production release. The debug signing key may differ between builds."
+            --notes "Debug test build from commit ${GITHUB_SHA}, signed with the persistent Nick Voice preview key. Not a production release."
           url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${tag}/nick-voice-debug.apk"
           {
             echo '## Direct debug APK download'
             echo "- [Download Nick Voice debug APK](${url})"
-            echo "- SHA-256: \`$(sha256sum nick-voice-debug.apk | cut -d' ' -f1)\`"
+            echo "- SHA-256: $(sha256sum nick-voice-debug.apk | cut -d' ' -f1)"
             echo '- Debug test build only; this is not the signed self-update channel.'
           } | tee -a "$GITHUB_STEP_SUMMARY"
