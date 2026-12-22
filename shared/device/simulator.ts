@@ -28,7 +28,8 @@ export type Route =
   | 'photos'
   | 'camera'
   | 'settings'
-  | 'games';
+  | 'games'
+  | 'editor';
 
 export interface MediaPick {
   purpose: 'youtube' | 'instagram-post' | 'instagram-story' | 'share';
@@ -61,6 +62,7 @@ export interface SimState {
   upload: { title: string; description: string; visibility: 'Private' | 'Unlisted' | 'Public'; mediaId?: string };
   ig: { mode: 'post' | 'story'; caption: string };
   game: { board: ('' | 'X' | 'O')[]; turn: 'X' | 'O'; status: string; wins: number; losses: number };
+  editor: { mediaId: string | null; start: number; end: number; aspect: '9:16' | '1:1' | '16:9'; captions: boolean; lastExport: string | null };
   files: MediaFile[];
   published: PublishRecord[];
   shots: number;
@@ -111,6 +113,7 @@ export function initialState(files: MediaFile[] = seedFiles()): SimState {
     upload: { title: '', description: '', visibility: 'Private' },
     ig: { mode: 'post', caption: '' },
     game: { board: Array(9).fill(''), turn: 'X', status: 'Your move', wins: 0, losses: 0 },
+    editor: { mediaId: null, start: 0, end: 0, aspect: '9:16', captions: false, lastExport: null },
     files,
     published: [],
     shots: 0,
@@ -225,7 +228,7 @@ function build(state: SimState): Built {
         ['Camera', 'open:com.android.camera2'],
         ['Games', 'open:com.nick.games'],
         ['Settings', 'open:com.android.settings'],
-        ['Files', 'toast:Files is not installed in the simulator'],
+        ['Editor', 'open:com.nick.editor'],
       ];
       icons.forEach(([label, onTap], i) => {
         const b = tiles[i];
@@ -477,6 +480,38 @@ function build(state: SimState): Built {
       break;
     }
 
+    case 'editor': {
+      topBar('Editor', [{ label: 'Export', onTap: 'ed.export', hint: 'commits' }]);
+      const s = new Stack(12, W - 24, BODY_Y);
+      const clips = state.files.filter((f) => f.kind === 'video');
+      const chosen = state.files.find((f) => f.id === state.editor.mediaId);
+      if (!chosen) {
+        nodes.push(mk('text', 'Choose a clip', s.next(24)));
+        for (const c of clips.slice(0, 5)) {
+          nodes.push(mk('button', c.name, s.next(44), { clickable: true, onTap: `ed.pick:${c.id}` }));
+        }
+        nodes.push(mk('text', 'No clips found', s.next(24)));
+      } else {
+        nodes.push(mk('video', chosen.name, { x: 12, y: s.y, w: W - 24, h: 200 }, { clickable: true, onTap: 'ed.preview' }));
+        s.y += 212;
+        nodes.push(mk('text', `${chosen.name} · ${chosen.durationSec ?? 0}s`, s.next(22)));
+        nodes.push(mk('header', `Trim ${state.editor.start.toFixed(1)}s – ${state.editor.end.toFixed(1)}s`, s.next(30)));
+        nodes.push(mk('button', 'Start +1s', s.next(38), { clickable: true, onTap: 'ed.start:+1' }));
+        nodes.push(mk('button', 'Start -1s', s.next(38), { clickable: true, onTap: 'ed.start:-1' }));
+        nodes.push(mk('button', 'End +1s', s.next(38), { clickable: true, onTap: 'ed.end:+1' }));
+        nodes.push(mk('button', 'End -1s', s.next(38), { clickable: true, onTap: 'ed.end:-1' }));
+        nodes.push(mk('text', 'Aspect ratio', s.next(22)));
+        (['9:16', '1:1', '16:9'] as const).forEach((a) => {
+          nodes.push(mk('switch', a, s.next(36), { clickable: true, onTap: `ed.aspect:${a}`, selected: state.editor.aspect === a }));
+        });
+        nodes.push(mk('switch', 'Auto captions', s.next(38), { clickable: true, onTap: 'ed.captions', selected: state.editor.captions }));
+        if (state.editor.lastExport) {
+          nodes.push(mk('text', `Exported: ${state.editor.lastExport}`, s.next(24)));
+        }
+      }
+      break;
+    }
+
     case 'games': {
       topBar('Tic Tac Toe', [{ label: 'New game', onTap: 'game.new' }]);
       const g = state.game;
@@ -593,13 +628,17 @@ export class SimDevice implements Device {
     this.s.scroll = 0;
   }
 
-  /** Which text key does typing land in? Handles named focus targets. */
+  /**
+   * Which text key does typing land in?
+   *
+   * A text field still has a handler ("open search", "focus the caption") and
+   * that handler is what decides the key — so run it and only fall back to the
+   * node id if the field really is inert.
+   */
   private focusFor(node: UiNode) {
-    const t = node.onTap ?? '';
-    if (t.startsWith('focus:')) this.s.focus = t.slice(6);
-    else if (t === 'chrome.focus') this.s.focus = 'url';
-    else if (t === 'home.search') this.s.focus = 'appSearch';
-    else this.s.focus = node.hint ?? node.id;
+    this.s.focus = null;
+    if (node.onTap) this.dispatch(node.onTap, node, this.observe());
+    if (!this.s.focus) this.s.focus = node.hint ?? node.id;
   }
 
   private toast(msg: string) {
@@ -967,6 +1006,48 @@ export class SimDevice implements Device {
       case 'set':
         this.toast(`${arg} toggled`);
         return { ok: true, note: `${arg} toggled` };
+      case 'ed.pick': {
+        const f = this.s.files.find((x) => x.id === arg);
+        if (!f || f.kind !== 'video') return { ok: false, note: 'that is not a video file' };
+        this.s.editor = { ...this.s.editor, mediaId: f.id, start: 0, end: f.durationSec ?? 10, lastExport: null };
+        return { ok: true, note: `editing ${f.name}` };
+      }
+      case 'ed.start':
+      case 'ed.end': {
+        if (!this.s.editor.mediaId) return { ok: false, note: 'choose a clip first' };
+        const delta = Number(arg.replace('+', '')) || 0;
+        const key = verb === 'ed.start' ? 'start' : 'end';
+        const f = this.s.files.find((x) => x.id === this.s.editor.mediaId);
+        const dur = f?.durationSec ?? 30;
+        this.s.editor[key] = Math.max(0, Math.min(key === 'start' ? this.s.editor.end - 1 : dur, this.s.editor[key] + delta));
+        return { ok: true, note: `${key} ${this.s.editor[key].toFixed(1)}s` };
+      }
+      case 'ed.aspect':
+        this.s.editor.aspect = arg as '9:16' | '1:1' | '16:9';
+        return { ok: true, note: `aspect ${arg}` };
+      case 'ed.captions':
+        this.s.editor.captions = !this.s.editor.captions;
+        return { ok: true, note: `captions ${this.s.editor.captions ? 'on' : 'off'}` };
+      case 'ed.preview':
+        return { ok: true, note: 'previewing' };
+      case 'ed.export': {
+        const e = this.s.editor;
+        if (!e.mediaId) return { ok: false, note: 'choose a clip first' };
+        const f = this.s.files.find((x) => x.id === e.mediaId);
+        const label = `${f?.name ?? e.mediaId} ${e.aspect} ${e.start.toFixed(1)}-${e.end.toFixed(1)}s${e.captions ? ' +captions' : ''}`;
+        e.lastExport = label;
+        this.toast(`Exporting ${label}`);
+        return { ok: true, note: `export queued: ${label}` };
+      }
+      default:
+        break;
+    }
+    return this.dispatchFallback(verb, arg);
+  }
+
+  /** Handlers split out for size; `verb` is the part before the first colon. */
+  private dispatchFallback(verb: string, arg: string): { ok: boolean; note: string } {
+    switch (verb) {
       case 'game.new':
         this.s.game.board = Array(9).fill('');
         this.s.game.turn = 'X';
@@ -1005,7 +1086,7 @@ export class SimDevice implements Device {
         return { ok: true, note: `played cell ${i + 1}, bot took ${bot + 1} — ${g.status}` };
       }
       default:
-        return { ok: false, note: `no handler for "${onTap}"` };
+        return { ok: false, note: `no handler for "${verb}"` };
     }
   }
 

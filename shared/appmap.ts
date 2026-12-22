@@ -104,6 +104,19 @@ export const APPS: AppEntry[] = [
     capabilities: ['tap', 'type', 'scroll'],
   },
   {
+    keys: ['editor', 'edit', 'video editor', 'trim', 'cut', 'reel maker'],
+    label: 'Editor',
+    package: 'com.nick.editor',
+    route: 'editor',
+    launch: { intent: 'main' },
+    deepLinks: [{ pattern: 'nick://editor?clip=*', describe: 'open the editor on one clip' }],
+    capabilities: ['tap', 'trim', 'aspect', 'captions', 'export'],
+    skills: {
+      trim: 'Start/End +/- buttons, 1s steps',
+      aspect: '9:16 reels · 1:1 feed · 16:9 youtube',
+    },
+  },
+  {
     keys: ['game', 'games', 'play', 'tic tac toe', 'tic-tac-toe'],
     label: 'Games',
     package: 'com.nick.games',

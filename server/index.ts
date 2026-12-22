@@ -21,6 +21,7 @@ import { RECIPES } from '../shared/agent/recipes.ts';
 import { APPS } from '../shared/appmap.ts';
 import { screenDigest } from '../shared/text.ts';
 import { chatWith, describeImage, detectProvider } from './llm.ts';
+import { PROVIDERS, clearKey, loadKeys, mask, mergeEnv, saveKey, testKey } from './keys.ts';
 import { runTool } from './tools.ts';
 import { makeStore, type PublishedRow } from './store.ts';
 import { createBridgeHub, type BridgeDevice } from './bridge.ts';
@@ -32,8 +33,11 @@ const server = createServer(app);
 app.set('trust proxy', true);
 app.use(express.json({ limit: '12mb' }));
 
-const store = makeStore();
-const provider = detectProvider();
+let store = makeStore();
+/** keys from .env plus anything pasted into Settings (app wins) */
+let keyBag = await loadKeys();
+const providerEnv = () => mergeEnv(keyBag);
+const currentProvider = () => detectProvider(providerEnv());
 const hub = createBridgeHub(process.env.NICK_BRIDGE_TOKEN);
 
 interface Session {
@@ -47,6 +51,8 @@ interface Session {
   published: PublishedRow[];
   memories: string[];
   settings: Settings;
+  /** everything said in this session, so follow-ups have context */
+  turns: { role: 'user' | 'agent'; text: string; at: number }[];
 }
 
 interface Settings {
@@ -93,6 +99,7 @@ function sessionFor(req: express.Request, res: express.Response): Session {
       published: [],
       memories: [],
       settings: { ...DEFAULT_SETTINGS },
+      turns: [],
     });
     res.setHeader('set-cookie', `nick_sid=${sid}; Path=/; Max-Age=31536000; SameSite=Lax`);
   }
@@ -109,9 +116,26 @@ const mediaOf = (s: Session): MediaFile[] => {
 const isBridge = (s: Session) => !(s.device as any).simState;
 
 function bootstrap(s: Session) {
+  const provider = currentProvider();
   return {
     session: s.id,
     planner: provider ? `recipes + ${provider.label} (${provider.model})` : 'recipes only (offline, no key)',
+    keys: PROVIDERS.map((p) => {
+      const env = providerEnv();
+      const raw = keyBag[p.id] ?? (p.id === 'ollama' ? env.OLLAMA_BASE_URL : env[p.envVar]);
+      return {
+        id: p.id,
+        label: p.label,
+        envVar: p.envVar,
+        signup: p.signup,
+        free: p.free,
+        vision: p.vision,
+        prefixHint: p.prefixHint,
+        set: !!raw,
+        masked: mask(raw),
+        fromEnv: !keyBag[p.id] && !!raw,
+      };
+    }),
     provider: provider
       ? { id: provider.id, label: provider.label, model: provider.model, signup: provider.signup, free: provider.free, vision: provider.vision }
       : null,
@@ -132,6 +156,7 @@ function bootstrap(s: Session) {
       denied: DEFAULT_SAFETY.deniedPackages.length,
       sessionLimitSec: DEFAULT_SAFETY.sessionLimitSec,
     },
+    conversation: s.turns.map((t) => ({ role: t.role, text: t.text, at: t.at })),
     examples: [
       'post the latest photo to Instagram with the caption "hyderabad nights"',
       'upload VID_1180 to YouTube titled Weekend in Goa, unlisted',
@@ -217,6 +242,7 @@ app.post('/api/run', async (req, res) => {
   s.running = true;
   s.abort = new AbortController();
   const startedAt = new Date();
+  const provider = currentProvider();
   const model = provider
     ? new LlmPlanner((messages, opts) => chatWith(provider, messages, opts), provider.label)
     : undefined;
@@ -229,10 +255,14 @@ app.post('/api/run', async (req, res) => {
   });
   write({ type: 'screen', at: Date.now(), screen: s.device.observe() });
 
+  s.turns.push({ role: 'user', text: goal, at: Date.now() });
+  s.turns = s.turns.slice(-40);
+
   const runner = new AgentRunner({
     device: s.device,
     planner,
     memory: s.memory,
+    conversation: s.turns.map((t) => ({ role: t.role, text: t.text })).slice(-12),
     media: () => mediaOf(s),
     mode: s.settings.mode,
     speed: s.settings.speed,
@@ -273,6 +303,10 @@ app.post('/api/run', async (req, res) => {
   let result;
   try {
     result = await runner.run(goal);
+    const lastSaid = result.said.filter(Boolean).join(' ');
+    if (lastSaid) {
+      s.turns.push({ role: 'agent', text: `(${goal}) ${lastSaid}`.slice(0, 500), at: Date.now() });
+    }
   } catch (err) {
     write({ type: 'error', at: Date.now(), text: `run crashed: ${(err as Error).message}` });
     result = { ok: false, said: [], steps: 0, stopped: 'crash', audit: [] };
@@ -344,8 +378,96 @@ app.post('/api/stop', (req, res) => {
 
 /* ------------------------------------------------------------------- vision */
 
+/* ----------------------------------------------------------------- storage */
+
+app.get('/api/storage', (_req, res) => {
+  const env = providerEnv();
+  const url = env.SUPABASE_URL ? String(env.SUPABASE_URL) : null;
+  res.json({
+    kind: store.kind,
+    url: url ?? null,
+    keySet: !!(env.SUPABASE_SERVICE_KEY || env.SUPABASE_ANON_KEY),
+    keyMasked: mask(env.SUPABASE_SERVICE_KEY || env.SUPABASE_ANON_KEY),
+    tables: ['nick_sessions', 'nick_runs', 'nick_actions', 'nick_memories', 'nick_publishes', 'nick_recipes', 'nick_settings', 'nick_today'],
+  });
+});
+
+/**
+ * Point the store at a Supabase project without editing files. The key is
+ * checked with one round-trip before it is stored, and the store is rebuilt so
+ * the change takes effect on the next command.
+ */
+app.post('/api/storage', async (req, res) => {
+  const { url, key } = (req.body ?? {}) as { url?: string; key?: string };
+  const cleanUrl = String(url ?? '').trim().replace(/\/+$/, '');
+  const cleanKey = String(key ?? '').trim();
+  if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(cleanUrl)) {
+    return res.status(400).json({ error: 'that does not look like a Supabase project URL (https://<ref>.supabase.co)' });
+  }
+  if (!cleanKey) return res.status(400).json({ error: 'key is empty' });
+  try {
+    const probe = await fetch(`${cleanUrl}/rest/v1/nick_sessions?select=id&limit=1`, {
+      headers: { apikey: cleanKey, authorization: `Bearer ${cleanKey}` },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!probe.ok) {
+      return res.status(400).json({ error: `Supabase answered ${probe.status}. Check the key, and that nick_* tables exist (run supabase/migrations).` });
+    }
+  } catch (err) {
+    return res.status(400).json({ error: `could not reach that project: ${(err as Error).message}` });
+  }
+  await saveKey('supabase_url', cleanUrl);
+  await saveKey('supabase_key', cleanKey);
+  keyBag = await loadKeys();
+  store = makeStore();
+  res.json({ ok: true, kind: store.kind });
+});
+
+/* -------------------------------------------------------------- model keys */
+
+app.get('/api/keys', (_req, res) => {
+  const provider = currentProvider();
+  res.json({
+    active: provider ? { id: provider.id, label: provider.label, model: provider.model, vision: provider.vision } : null,
+    providers: PROVIDERS.map((p) => {
+      const env = providerEnv();
+      const raw = keyBag[p.id] ?? (p.id === 'ollama' ? env.OLLAMA_BASE_URL : env[p.envVar]);
+      return { ...p, set: !!raw, masked: mask(raw), fromEnv: !keyBag[p.id] && !!raw };
+    }),
+  });
+});
+
+/**
+ * Save a key. Tested first — a stored-but-invalid key would silently replace the
+ * recipes that currently work.
+ */
+app.post('/api/keys', async (req, res) => {
+  const { id, key } = (req.body ?? {}) as { id?: string; key?: string };
+  if (!id || !PROVIDERS.some((p) => p.id === id)) return res.status(400).json({ error: 'unknown provider id' });
+  const value = String(key ?? '').trim();
+  if (!value) return res.status(400).json({ error: 'key is empty' });
+  const test = await testKey(id, value);
+  if (!test.ok) return res.status(400).json({ error: test.note, ok: false });
+  await saveKey(id, value);
+  keyBag = await loadKeys();
+  const provider = currentProvider();
+  res.json({
+    ok: true,
+    note: test.note,
+    model: test.model ?? null,
+    active: provider ? { id: provider.id, label: provider.label, model: provider.model, vision: provider.vision } : null,
+  });
+});
+
+app.delete('/api/keys/:id', async (req, res) => {
+  await clearKey(req.params.id);
+  keyBag = await loadKeys();
+  res.json({ ok: true });
+});
+
 app.post('/api/vision', async (req, res) => {
   const { image, prompt } = req.body as { image?: string; prompt?: string };
+  const provider = currentProvider();
   if (!image) return res.status(400).json({ error: 'image (data URL) required' });
   if (!provider) {
     return res.status(400).json({
@@ -386,7 +508,8 @@ if (isProd) {
 hub.attach(server);
 
 server.listen(PORT, '0.0.0.0', () => {
-  const p = provider ? `${provider.label} · ${provider.model}` : 'none (recipes only — paste a free key in Settings)';
+  const live = currentProvider();
+  const p = live ? `${live.label} · ${live.model}` : 'none (recipes only — paste a free key in Settings)';
   console.log(`Nick listening on http://0.0.0.0:${PORT}`);
   console.log(`  model: ${p}`);
   console.log(`  store: ${store.kind}`);

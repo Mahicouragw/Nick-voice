@@ -11,7 +11,7 @@ Written as if you have one weekend a month and no budget.
 * Live phone view, voice in, spoken replies, camera + screen-share "watch me"
 * Real web browsing, memory, publish dry-run
 * Device bridge protocol + Android source (accessibility + media projection)
-* 25 tests, no network required
+* 29 tests, no network required
 
 ## Next five, highest value first
 

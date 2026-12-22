@@ -237,7 +237,7 @@ behaviours are compositions, not features.
 
 | Piece | Status |
 | --- | --- |
-| Agent loop, safety gate, recipes, app map, protocol | Real, unit-tested (25 tests) |
+| Agent loop, safety gate, recipes, app map, protocol | Real, unit-tested (29 tests) |
 | Phone simulator (`shared/device/simulator.ts`) | Real state machine, not a mock — it is a device *implementation* |
 | Web UI, voice, camera, screen share, approvals | Real, runs in your browser |
 | Server: streaming runs, browse, memory, media, publish | Real (browse needs outbound network) |

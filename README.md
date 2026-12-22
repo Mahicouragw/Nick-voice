@@ -35,11 +35,29 @@ can interrupt mid-task with *"stop"* or add *"make the caption shorter"*.
 result, and the screen it saw. *Show what Nick sees* reveals the exact node list
 the agent is reading.
 
-**4. Approve, once.** When Nick reaches a post / upload / send / pay, the run
+**4. It stays live.** This is the part that makes it feel like Skydive rather than a
+form. A session keeps its screen *and* its conversation, so after the first
+command you just keep talking:
+
+```
+you: open YouTube
+you: tap Upload a video
+you: go home
+you: open Instagram
+you: post the first two photos with the caption "live session"
+you: edit VID_1180 and make it 9:16
+```
+
+`go home`, `back`, `scroll down`, `next`, `type "..."`, `tap Share`, `play`,
+`open the first result` all work on **whatever screen you are on** — they are
+follow-up verbs, not per-app code. Anything Nick does not have a recipe for goes
+to the model with the conversation so far, so "make it shorter" knows what *it* is.
+
+**5. Approve, once.** When Nick reaches a post / upload / send / pay, the run
 **freezes** and shows you the exact tap. Say *"yes"*, press **Allow once**, or
 ignore it — nothing happens without you. Declining stops the run where it stands.
 
-**5. Two ways to be helped.** Above the input:
+**6. Two ways to be helped.** Above the input:
 
 * **Do it** — Nick taps for you (default)
 * **Show me** — guide mode. Nick opens the right app, then puts a pulsing ring
@@ -57,8 +75,10 @@ take a selfie
 play tic tac toe
 ```
 
-No account, no key, no card. When you want it to improvise on unfamiliar screens,
-add one free key (below) — everything above keeps working exactly the same.
+No account, no key, no card. When you want it to improvise, paste **one free key**
+in **Settings → Connect a model** — it is tested before it is saved, and
+everything above keeps working exactly the same. Step-by-step for each provider:
+[`docs/API-KEYS.md`](docs/API-KEYS.md).
 
 ### What each control does
 
@@ -84,10 +104,10 @@ Then, when you want more:
 | Want | Do this | Cost |
 | --- | --- | --- |
 | A URL that survives this sandbox | deploy with the included Dockerfile — [`docs/DEPLOY.md`](docs/DEPLOY.md) | free tier |
-| Improvise on unfamiliar screens | add a free `GEMINI_API_KEY` (has vision) or `GROQ_API_KEY` | free |
+| Improvise on unfamiliar screens | **Settings → Connect a model** → paste a free Gemini/Groq/OpenRouter key | free |
 | Use it as an app on your phone | install the PWA over https → *Add to Home screen* | free |
 | Let it drive the real phone | build `android/` — signed APK workflow included | free |
-| Keep the audit log | one SQL migration into Supabase | free tier |
+| Keep the audit log | **Settings → Device → Database** → paste your Supabase URL + `nick_server` key | free tier |
 | Actually publish to YouTube / Instagram | OAuth credentials | free |
 
 Details: [`docs/SETUP.md`](docs/SETUP.md) · deploy: [`docs/DEPLOY.md`](docs/DEPLOY.md).
@@ -177,7 +197,7 @@ src/               the console: live phone, voice, camera, approvals
 android/           Kotlin bridge: accessibility service + MediaProjection
 supabase/          schema for runs, audit trail, memory, publishes
 docs/              ARCHITECTURE · SETUP · ROADMAP
-tests/             25 tests driving the real loop
+tests/             29 tests driving the real loop
 ```
 
 ## Honest status

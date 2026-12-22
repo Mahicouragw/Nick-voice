@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 /**
  * Settings. Keys live on the server (.env), never in this page — a model key in
@@ -26,6 +26,86 @@ export function SettingsPanel({
 }) {
   const [tab, setTab] = useState<'model' | 'skills' | 'device' | 'safety'>('model');
   const [copied, setCopied] = useState(false);
+  const [keys, setKeys] = useState<any>(null);
+  const [keyDraft, setKeyDraft] = useState<Record<string, string>>({});
+  const [keyMsg, setKeyMsg] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [saving, setSaving] = useState<string | null>(null);
+  const [storage, setStorage] = useState<any>(null);
+  const [sbUrl, setSbUrl] = useState('');
+  const [sbKey, setSbKey] = useState('');
+  const [sbSaving, setSbSaving] = useState(false);
+  const [sbMsg, setSbMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const keyRows: { id: string; label: string; signup: string; envVar: string; free: string; prefixHint: string }[] =
+    keys?.providers ?? boot?.keys ?? [];
+
+  useEffect(() => {
+    fetch('/api/keys')
+      .then((r) => r.json())
+      .then(setKeys)
+      .catch(() => {});
+    fetch('/api/storage')
+      .then((r) => r.json())
+      .then((s) => {
+        setStorage(s);
+        if (s.url) setSbUrl(s.url);
+      })
+      .catch(() => {});
+  }, []);
+
+  const saveStorage = async () => {
+    setSbSaving(true);
+    setSbMsg(null);
+    try {
+      const res = await fetch('/api/storage', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ url: sbUrl, key: sbKey }),
+      });
+      const data = await res.json();
+      if (!res.ok) setSbMsg({ ok: false, text: data.error ?? 'could not connect' });
+      else {
+        setSbMsg({ ok: true, text: `connected — writing to ${data.kind}` });
+        setSbKey('');
+        setStorage(await fetch('/api/storage').then((r) => r.json()));
+      }
+    } catch (err) {
+      setSbMsg({ ok: false, text: (err as Error).message });
+    } finally {
+      setSbSaving(false);
+    }
+  };
+
+  const saveKeyFor = async (id: string) => {
+    const value = keyDraft[id]?.trim();
+    if (!value) return;
+    setSaving(id);
+    setKeyMsg((m) => ({ ...m, [id]: { ok: true, text: 'testing the key…' } }));
+    try {
+      const res = await fetch('/api/keys', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id, key: value }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setKeyMsg((m) => ({ ...m, [id]: { ok: false, text: data.error ?? 'that key did not work' } }));
+      } else {
+        setKeyMsg((m) => ({ ...m, [id]: { ok: true, text: `${data.note}${data.model ? ` · ${data.model}` : ''}` } }));
+        setKeyDraft((d) => ({ ...d, [id]: '' }));
+        const fresh = await fetch('/api/keys').then((r) => r.json());
+        setKeys(fresh);
+      }
+    } catch (err) {
+      setKeyMsg((m) => ({ ...m, [id]: { ok: false, text: (err as Error).message } }));
+    } finally {
+      setSaving(null);
+    }
+  };
+
+  const removeKeyFor = async (id: string) => {
+    await fetch(`/api/keys/${id}`, { method: 'DELETE' }).catch(() => {});
+    setKeys(await fetch('/api/keys').then((r) => r.json()).catch(() => null));
+  };
   const bridgeUrl = boot?.bridgePath
     ? `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${boot.bridgePath}`
     : '';
@@ -98,72 +178,67 @@ export function SettingsPanel({
               Saved when you click away. Also editable over the API: <code>POST /api/settings</code>.
             </p>
 
-            <h3>Free keys — any one of these</h3>
+            <h3>Connect a model (free keys)</h3>
             <p className="muted small">
-              Put one line in <code>.env</code> next to <code>package.json</code>, then restart{' '}
-              <code>npm run dev</code>. Nick picks it up automatically, keeps using recipes for known tasks,
-              and only calls the model when it doesn't know the screen.
+              Paste a key and press Save — Nick tests it before storing it, so a typo can't quietly break the
+              recipes that already work. Keys are stored on the server only (<code>.data/keys.json</code>),
+              never in this page and never in git. One key is enough; Gemini is the best first choice because
+              it also sees images.
             </p>
-            <table className="table">
-              <tbody>
-                <tr>
-                  <td>
-                    <code>GEMINI_API_KEY</code>
-                  </td>
-                  <td>
-                    Google AI Studio, free tier, <strong>has vision</strong> (needed for camera + screen share)
-                  </td>
-                  <td>
-                    <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">
-                      get it ↗
-                    </a>
-                  </td>
-                </tr>
-                <tr>
-                  <td>
-                    <code>GROQ_API_KEY</code>
-                  </td>
-                  <td>Groq free tier — fastest replies, no vision</td>
-                  <td>
-                    <a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">
-                      get it ↗
-                    </a>
-                  </td>
-                </tr>
-                <tr>
-                  <td>
-                    <code>OPENROUTER_API_KEY</code>
-                  </td>
-                  <td>
-                    OpenRouter — use models ending in <code>:free</code>
-                  </td>
-                  <td>
-                    <a href="https://openrouter.ai/keys" target="_blank" rel="noreferrer">
-                      get it ↗
-                    </a>
-                  </td>
-                </tr>
-                <tr>
-                  <td>
-                    <code>OLLAMA_BASE_URL</code>
-                  </td>
-                  <td>Fully local, no key, nothing leaves your machine</td>
-                  <td>
-                    <a href="https://ollama.com/download" target="_blank" rel="noreferrer">
-                      install ↗
-                    </a>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-            <pre className="code">{`# .env
-GEMINI_API_KEY=your-key-here
-# optional overrides
-# GEMINI_MODEL=gemini-2.5-flash
-# NICK_DISABLE_MODEL=1     # force recipes-only`}</pre>
+            <div className="keys">
+              {keyRows.map((p) => {
+                const state = keys?.providers?.find((x: any) => x.id === p.id);
+                const active = keys?.active?.id === p.id;
+                return (
+                  <div key={p.id} className={`key-row ${active ? 'active' : ''}`}>
+                    <div className="key-head">
+                      <strong>
+                        {p.label}
+                        {active && <span className="pill">active</span>}
+                      </strong>
+                      <span className={`dotline ${state?.set ? 'on' : ''}`}>
+                        {state?.set ? `connected · ${state.masked}` : 'not connected'}
+                      </span>
+                    </div>
+                    <p className="tiny muted">{p.free}</p>
+                    <div className="key-input">
+                      <input
+                        type="password"
+                        placeholder={p.prefixHint}
+                        value={keyDraft[p.id] ?? ''}
+                        onChange={(e) => setKeyDraft((d) => ({ ...d, [p.id]: e.target.value }))}
+                        autoComplete="off"
+                        spellCheck={false}
+                      />
+                      <button
+                        className="ghost"
+                        disabled={!keyDraft[p.id]?.trim() || saving === p.id}
+                        onClick={() => void saveKeyFor(p.id)}
+                      >
+                        {saving === p.id ? 'testing…' : 'Save'}
+                      </button>
+                      {state?.set && !state.fromEnv && (
+                        <button className="ghost" onClick={() => void removeKeyFor(p.id)} title="Remove">
+                          ✕
+                        </button>
+                      )}
+                    </div>
+                    <div className="key-foot">
+                      <a href={p.signup} target="_blank" rel="noreferrer">
+                        get a free key ↗
+                      </a>
+                      <span className="tiny muted">env var: <code>{p.envVar}</code></span>
+                    </div>
+                    {keyMsg[p.id] && (
+                      <p className={`tiny ${keyMsg[p.id].ok ? 'okmsg' : 'errmsg'}`}>{keyMsg[p.id].text}</p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
             <p className="tiny muted">
-              Nothing here is required to use the app. With no key, Nick still opens apps, posts, uploads,
-              searches and browses using the recipes below — it just can't improvise.
+              Deploying somewhere? Put the same value in the host's environment variables instead — same result,
+              survives a redeploy.
             </p>
 
             <h3>Reset</h3>
@@ -258,6 +333,46 @@ GEMINI_API_KEY=your-key-here
               iOS cannot be driven this way: no third-party app may tap inside another app. OpenAI's own
               Skydive reaches an iPhone through a Mac, which is exactly the limitation this design avoids.
             </p>
+
+            <h3>Database (Supabase)</h3>
+            <p className="muted small">
+              Without this, runs and the audit trail live in <code>.data/store.json</code> on this machine.
+              With it, every run, action, memory and publish goes to Postgres. The <code>nick_*</code> tables
+              are already created in your project, namespaced so they cannot touch your other applications.
+            </p>
+            <div className="kv">
+              <span>Currently writing to</span>
+              <strong>{storage?.kind === 'supabase' ? 'Supabase Postgres' : 'local JSON file'}</strong>
+            </div>
+            <div className="key-input">
+              <input
+                placeholder="https://<project-ref>.supabase.co"
+                value={sbUrl}
+                onChange={(e) => setSbUrl(e.target.value)}
+                spellCheck={false}
+              />
+            </div>
+            <div className="key-input">
+              <input
+                type="password"
+                placeholder="sb_secret_… (service key — server side only)"
+                value={sbKey}
+                onChange={(e) => setSbKey(e.target.value)}
+                autoComplete="off"
+                spellCheck={false}
+              />
+              <button className="ghost" disabled={!sbUrl.trim() || !sbKey.trim() || sbSaving} onClick={() => void saveStorage()}>
+                {sbSaving ? 'checking…' : 'Connect'}
+              </button>
+            </div>
+            <p className="tiny muted">
+              Supabase dashboard → <strong>Settings → API keys</strong> → the <code>nick_server</code> key.
+              It is a secret key: server-side only, never in a browser bundle.{' '}
+              <a href="https://supabase.com/dashboard/project/_/settings/api-keys" target="_blank" rel="noreferrer">
+                open dashboard ↗
+              </a>
+            </p>
+            {sbMsg && <p className={`tiny ${sbMsg.ok ? 'okmsg' : 'errmsg'}`}>{sbMsg.text}</p>}
           </div>
         )}
 

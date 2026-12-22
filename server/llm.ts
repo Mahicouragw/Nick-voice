@@ -107,15 +107,31 @@ export async function chatWith(
   if (opts.json) body.response_format = { type: 'json_object' };
 
   const call = async (payload: Record<string, unknown>) => {
-    const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${cfg.apiKey}`,
-      },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(opts.timeoutMs ?? 45000),
-    });
+    let host = cfg.baseUrl;
+    try {
+      host = new URL(cfg.baseUrl).host;
+    } catch {
+      /* keep the raw string */
+    }
+    let res: Response;
+    try {
+      res = await fetch(`${cfg.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${cfg.apiKey}`,
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(opts.timeoutMs ?? 45000),
+      });
+    } catch (err) {
+      const e = err as Error;
+      if (e.name === 'TimeoutError') throw new LlmError(`${cfg.label} timed out after ${Math.round((opts.timeoutMs ?? 45000) / 1000)}s`);
+      throw new LlmError(
+        `could not reach ${host} from this server (${e.message}). ` +
+          'A sandboxed or firewalled host cannot call model APIs — a deployed instance can.',
+      );
+    }
     if (!res.ok) {
       const text = await res.text().catch(() => '');
       throw new LlmError(`${cfg.label} ${res.status}: ${text.slice(0, 300) || res.statusText}`);
