@@ -30,6 +30,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var status: TextView
     private lateinit var whereLine: TextView
     private lateinit var urlField: EditText
+    private lateinit var whyLine: TextView
     private lateinit var connectButton: Button
 
     private val permissions = registerForActivityResult(
@@ -88,6 +89,10 @@ class MainActivity : AppCompatActivity() {
             textSize = 18f
             setPadding(0, 16, 0, 6)
         }
+        whyLine = TextView(this).apply {
+            text = ""
+            textSize = 11f
+        }
         // which server this screen is talking to, with the token hidden — the
         // first thing to check when someone says "it says offline and my wifi is fine"
         whereLine = TextView(this).apply {
@@ -108,6 +113,7 @@ class MainActivity : AppCompatActivity() {
         val bTalk = Button(this).apply { text = "🎤 Talk to Nick" }
         val bSettings = Button(this).apply { text = "Settings & updates" }
         val bDisconnect = Button(this).apply { text = "Disconnect" }
+        val bWhy = Button(this).apply { text = "Why is it not connecting?" }
         val bChange = Button(this).apply { text = "Change server" }
 
         connectButton.setOnClickListener {
@@ -145,15 +151,32 @@ class MainActivity : AppCompatActivity() {
             render("disconnected")
         }
 
+        bWhy.setOnClickListener {
+            whyLine.text = "checking…"
+            Thread {
+                val lines = StringBuilder()
+                val url = NickPrefs.url(this) ?: run {
+                    runOnUiThread { whyLine.text = "no server saved — press Connect once" }
+                    return@Thread
+                }
+                val base = AgentHttp.base(url)
+                lines.appendLine("health: " + AgentHttp.probe(base + "/api/health"))
+                lines.appendLine("bridge: " + AgentHttp.probe(base + "/api/bridge/token"))
+                lines.appendLine("state: " + NickLink.current())
+                runOnUiThread { whyLine.text = lines.toString().trim() }
+            }.start()
+        }
+
         bChange.setOnClickListener {
             urlField.visibility = if (urlField.visibility == View.GONE) View.VISIBLE else View.GONE
             urlField.hint = "https://your-host"
         }
 
         root.addView(status)
+        root.addView(whyLine)
         root.addView(whereLine)
         root.addView(urlField)
-        listOf(connectButton, bTalk, bConsole, bSettings, bDisconnect, bChange).forEach { root.addView(it) }
+        listOf(connectButton, bWhy, bTalk, bConsole, bSettings, bDisconnect, bChange).forEach { root.addView(it) }
         setContentView(root)
 
         root.addView(

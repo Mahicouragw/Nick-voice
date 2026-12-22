@@ -82,6 +82,25 @@ object AgentHttp {
         }
     }
 
+    /**
+     * One cheap GET, so the app can tell "the host is asleep" from "the socket was
+     * refused" before it starts explaining. Blocking; call off the main thread.
+     */
+    fun probe(url: String, timeoutSeconds: Long = 12): String {
+        val client = OkHttpClient.Builder()
+            .connectTimeout(timeoutSeconds, TimeUnit.SECONDS)
+            .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
+            .build()
+        val started = System.currentTimeMillis()
+        return try {
+            client.newCall(Request.Builder().url(url).build()).execute().use { response ->
+                "HTTP ${response.code} in ${System.currentTimeMillis() - started}ms"
+            }
+        } catch (e: Exception) {
+            "${e.javaClass.simpleName}: ${e.message ?: "no answer"}"
+        }
+    }
+
     /** Answer a confirmation pause. Blocking; call off the main thread. */
     fun approve(base: String, session: String?, id: String, approve: Boolean): Result<Unit> = runCatching {
         val request = Request.Builder()

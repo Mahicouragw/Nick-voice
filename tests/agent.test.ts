@@ -706,3 +706,54 @@ test('a retired model name is replaced by one the key actually offers', async ()
     globalThis.fetch = realFetch;
   }
 });
+
+test('a dead provider does not hide a working one', async () => {
+  const { chatAny, describeAny, workingProviderId } = await import('../server/llm.ts');
+  const realFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (_url: unknown, init: any) => {
+    const body = JSON.parse(init.body);
+    if (body.model === 'dead-model') {
+      return new Response(JSON.stringify({ error: { message: 'API key not valid. Please pass a valid API key.' } }), {
+        status: 400,
+      });
+    }
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'groq says hi' } }] }), { status: 200 });
+  }) as never;
+
+  try {
+    const dead = {
+      id: 'gemini',
+      label: 'Gemini (dead key)',
+      baseUrl: 'https://dead.test/v1',
+      apiKey: 'x',
+      model: 'dead-model',
+      vision: true,
+      signup: '',
+      free: '',
+    };
+    const alive = {
+      id: 'groq',
+      label: 'Groq',
+      baseUrl: 'https://alive.test/v1',
+      apiKey: 'y',
+      model: 'llama-3.3-70b',
+      vision: false,
+      signup: '',
+      free: '',
+    };
+
+    const answer = await chatAny([dead as never, alive as never], [{ role: 'user', content: 'open youtube' }]);
+    assert.equal(answer.text, 'groq says hi');
+    assert.equal(answer.provider.id, 'groq', 'the second provider answered');
+    assert.equal(workingProviderId(), 'groq', 'and is remembered for the next call');
+
+    // vision must not silently use a text-only provider
+    await assert.rejects(
+      () => describeAny([alive as never], 'data:image/jpeg;base64,AAA', 'what is this?'),
+      /cannot see a picture|Nothing configured can see/i,
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

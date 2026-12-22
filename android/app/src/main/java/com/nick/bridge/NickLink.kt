@@ -58,6 +58,19 @@ object NickLink {
                 set("offline: no URL saved")
                 return@Thread
             }
+
+            // Ask the server something cheap first. A socket that never opens has
+            // two very different causes — a host that is asleep, or a deploy that
+            // refuses — and they need different sentences.
+            val health = AgentHttp.probe(AgentHttp.base(url) + "/api/health")
+            if (!health.startsWith("HTTP 2")) {
+                set("offline: the server did not answer /api/health ($health) — a free-tier server sleeps; open the console URL in Chrome once to wake it")
+                client = null
+                Thread.sleep(4_000)
+                if (state.startsWith("offline")) start(ctx)
+                return@Thread
+            }
+
             val c = NickClient(url) { s -> set(s) }
             client = c
             c.connect()
