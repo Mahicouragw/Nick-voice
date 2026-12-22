@@ -4,11 +4,14 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Build
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.media.session.MediaSession
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.core.app.NotificationManagerCompat
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -24,6 +27,7 @@ import androidx.lifecycle.lifecycleScope
 import com.nickvoice.accessibility.NickAccessibilityService
 import com.nickvoice.accessibility.AccessibilityActionExecutor
 import com.nickvoice.agent.*
+import com.nickvoice.screen.ScreenSessionService
 import com.nickvoice.media.MediaControl
 import com.nickvoice.media.MediaChoice
 import com.nickvoice.media.MediaOutcome
@@ -48,6 +52,40 @@ class MainActivity : ComponentActivity() {
     private var verified: VerifiedApk? = null
     private lateinit var speech: SpeechAdapters
     private val updater by lazy { CacheApkUpdater(applicationContext, setOf(BuildConfig.UPDATE_HOST), preview = BuildConfig.PREVIEW_UPDATES) }
+    private val screenConsent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val data = result.data
+        if (result.resultCode != RESULT_OK || data == null) {
+            message = "Screen sharing cancelled."
+        } else {
+            try {
+                val intent = Intent(this, ScreenSessionService::class.java).setAction(ScreenSessionService.START)
+                    .putExtra(ScreenSessionService.RESULT_CODE, result.resultCode)
+                    .putExtra(ScreenSessionService.RESULT_DATA, data)
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+                message = "Starting screen session. Use the notification to read text or stop."
+            } catch (_: Exception) { message = "Could not start the screen session. Try again while Nick Voice is open." }
+        }
+    }
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        message = if (granted) "Notifications enabled. Tap Start screen session again." else "Notifications are required for the visible screen-session stop control."
+    }
+    private fun startScreenSession() {
+        if (ScreenSessionService.active.value) { message = "A screen session is already active."; return }
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS); return
+        }
+        if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) {
+            message = "Enable Nick Voice notifications in Android settings before starting a screen session."; return
+        }
+        try { screenConsent.launch(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent()) }
+        catch (_: Exception) { message = "Screen sharing is unavailable on this device." }
+    }
+    private fun stopScreenSession() {
+        if (ScreenSessionService.active.value) {
+            try { startService(Intent(this, ScreenSessionService::class.java).setAction(ScreenSessionService.STOP)) }
+            catch (_: Exception) { message = "Use the screen session notification to stop." }
+        }
+    }
     private val microphone = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) speech.listen(language) else message = "Microphone permission denied; use text."
     }
@@ -248,12 +286,20 @@ class MainActivity : ComponentActivity() {
     @Composable private fun Screen() {
         val service by NickAccessibilityService.connected.collectAsState()
         val mediaAccess by MediaNotificationListener.connected.collectAsState()
+        val screenActive by ScreenSessionService.active.collectAsState()
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Nick Voice", style = MaterialTheme.typography.headlineMedium)
             Text("Push to talk, then say: open Instagram and go to profile. Voice commands run immediately.")
             Text("Accessibility service: ${if (service == null) "off" else "connected"}")
             Text("Screen labels (experimental): enable Nick Voice and its accessibility shortcut in Android settings. In another app, use that shortcut to hear visible labels; use it again while speaking to stop. Avoid private screens or shared speakers. Editable and password fields are skipped, but other sensitive labels can still be read. The system text-to-speech provider may use the network. No continuous watching or image understanding yet.")
             OutlinedButton(onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text("Accessibility settings") }
+            HorizontalDivider()
+            Text("Screen session (experimental)", style = MaterialTheme.typography.titleMedium)
+            Text("Status: ${if (screenActive) "active" else "off"}. With your consent, Android shares the app or screen you select. Nick samples it about every 3 seconds to recognize text on-device. This is not visual AI and currently reads mainly Latin-script text, not Telugu or video. Screen images and text aren't saved by Nick. Google ML Kit may send technical usage metrics; your text-to-speech engine may use the network. Avoid sensitive screens and shared speakers.")
+            Text("Use Read text or Stop in the persistent notification. Text can be a few seconds old. Sharing stops after 30 minutes, on screen lock, if notifications are disabled, or when Android stops projection.")
+            if (screenActive) OutlinedButton(onClick = { stopScreenSession() }) { Text("Stop screen session") }
+            else Button(onClick = { startScreenSession() }) { Text("Start screen session") }
+            HorizontalDivider()
             Text("Media access: ${if (mediaAccess) "connected" else "off"}. Notification access exposes notifications to this service; Nick Voice does not read or store their contents.")
             OutlinedButton(onClick = {
                 try { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }

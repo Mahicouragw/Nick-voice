@@ -22,3 +22,7 @@
 ## Screen-label shortcut (experimental)
 
 On the target device, enable Nick Voice's Accessibility service and assign its system accessibility shortcut. Open an app with non-sensitive, accessible labels; invoke the shortcut, confirm labels are spoken once, then invoke while speaking to stop. Check TalkBack coexistence, denied/revoked service, locked screen, secure/password and editable fields, app with no labels, rapid repeated activation, rotation, backgrounding and service disable/re-enable. No data should be stored by Nick Voice. Other labels can still contain private information and the TTS engine's network behavior depends on the device. This is not a test of screenshots, video understanding or continuous screen watching.
+
+## Screen text session (experimental; device testing required)
+
+Verify notification denial/channel blocked, permission cancellation, consent each session, app-window versus entire display, start failure, stop from notification and app, system capture stop, screen lock/off, 30-minute timeout, rotation/resizing, app backgrounding, process death, TTS disabled, blank/secure content, rapid Read/Stop, and screen-reader/TalkBack accessibility. Test performance and memory on the target Lenovo tablet. Check that no images or OCR text are written to files and no screen text appears in notifications, status or logs. The screen session is Latin OCR only and may read sensitive text. ML Kit can send operational metrics and the system speech engine may use the network.
