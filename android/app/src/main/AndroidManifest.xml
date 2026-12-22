@@ -65,6 +65,18 @@
             </intent-filter>
         </service>
 
+        <!-- The fallback handover: the cached APK as a content:// URI the
+             system installer is allowed to read. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/nick_file_paths" />
+        </provider>
+
         <!-- One camera frame while the agent is working in another app. -->
         <service
             android:name=".CameraPeek"
