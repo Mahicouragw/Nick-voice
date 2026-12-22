@@ -38,13 +38,24 @@ export function SettingsPanel({
   const [sbMsg, setSbMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [ownerToken, setOwnerToken] = useState<string>(() => localStorage.getItem('nick_owner') ?? '');
   const [pairing, setPairing] = useState<{ token: string; source: string; serverUrl: string; workflow: string } | null>(null);
+  const [pairingWhy, setPairingWhy] = useState<'locked' | 'stale' | 'loading'>('loading');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const loadPairing = (token = localStorage.getItem('nick_owner') ?? '') => {
     fetch('/api/bridge/token', { headers: token ? { 'x-nick-owner': token } : {} })
-      .then((r) => (r.ok ? r.json() : null))
-      .then(setPairing)
-      .catch(() => setPairing(null));
+      .then(async (r) => {
+        if (r.ok) {
+          setPairing(await r.json());
+          return;
+        }
+        setPairing(null);
+        // 401 = the server is locked, 404 = this deploy is older than this page
+        setPairingWhy(r.status === 401 ? 'locked' : 'stale');
+      })
+      .catch(() => {
+        setPairing(null);
+        setPairingWhy('stale');
+      });
   };
 
   const copy = (label: string, value: string) => {
@@ -204,13 +215,35 @@ export function SettingsPanel({
                 </div>
                 <div className="pairstep">
                   <span className="tiny">Box 2 — <code>bridge_token</code></span>
-                  <code style={{ wordBreak: 'break-all' }}>{pairing?.token ?? (needsToken ? 'enter the owner token below' : '…')}</code>
+                  <code style={{ wordBreak: 'break-all' }}>
+                    {pairing?.token ??
+                      (pairingWhy === 'locked'
+                        ? 'locked — type the owner token below'
+                        : pairingWhy === 'stale'
+                          ? 'this deploy is older than this page — redeploy'
+                          : '…')}
+                  </code>
                   {pairing?.token && (
                     <button className="ghost" onClick={() => copy('tok', pairing.token)}>
                       {copiedKey === 'tok' ? 'copied' : 'Copy'}
                     </button>
                   )}
                 </div>
+                {!pairing?.token && pairingWhy === 'stale' && (
+                  <p className="tiny muted">
+                    The server you are on was deployed before the token feature existed. Redeploy it
+                    (Render → Manual Deploy → Deploy latest commit), then reload this page. Until then, the
+                    token is printed in the server's log at startup: <strong>Render → Logs → “bridge token”</strong>.
+                    If it isn't in the log either, this deploy is older still.
+                  </p>
+                )}
+                {!pairing?.token && pairingWhy === 'locked' && (
+                  <p className="tiny muted">
+                    Correct — the token is hidden until you identify yourself. Type your{' '}
+                    <code>NICK_OWNER_TOKEN</code> in the field below, or read the token from{' '}
+                    <strong>Render → Logs → “bridge token”</strong>. Then press Copy.
+                  </p>
+                )}
                 <p className="tiny muted">
                   You do not invent these. The server generates the token ({pairing?.source ?? 'env'}) and it
                   survives restarts, so a phone built last week still connects. Paste both into{' '}
