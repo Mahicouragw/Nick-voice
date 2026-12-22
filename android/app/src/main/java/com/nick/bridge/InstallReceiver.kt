@@ -29,6 +29,7 @@ class InstallReceiver : BroadcastReceiver() {
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
         Log.i(TAG, "install status=$status message=$message")
+        UpdateLog.add(context, "installer answered: status $status${if (message.isNotBlank()) " — $message" else ""}")
 
         when (status) {
             PackageInstaller.STATUS_SUCCESS -> {

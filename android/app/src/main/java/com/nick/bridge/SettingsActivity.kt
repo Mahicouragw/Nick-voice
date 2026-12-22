@@ -40,6 +40,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var actions: LinearLayout
     private lateinit var accessBox: LinearLayout
     private lateinit var crashBox: LinearLayout
+    private lateinit var logBox: LinearLayout
     private lateinit var serverField: EditText
 
     private var pending: NickRelease? = null
@@ -69,10 +70,22 @@ class SettingsActivity : AppCompatActivity() {
     private val unknownSources = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) {
-        if (installAfterPermission) {
-            installAfterPermission = false
-            updateNow()
+        if (!installAfterPermission) return@registerForActivityResult
+        installAfterPermission = false
+
+        val release = pending
+        if (Updater.canRequestInstall(this)) {
+            UpdateLog.add(this, "unknown sources is on → continuing the update")
+            noteLine.setTextColor(Color.DKGRAY)
+            noteLine.text = "Permission given. Continuing."
+            if (release != null) performUpdate(release) else check()
+        } else {
+            UpdateLog.add(this, "unknown sources still off")
+            noteLine.setTextColor(Color.parseColor("#B00020"))
+            noteLine.text = "That switch is still off, so Android will not let any app install an update. " +
+                "Settings → Apps → Nick Bridge → Install unknown apps → “Allow from this source”."
         }
+        showLog()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -148,6 +161,14 @@ class SettingsActivity : AppCompatActivity() {
 
         /* ----------------------------------------------------------- last run */
 
+        root.addView(sectionTitle("Update log"))
+        logBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(logBox)
+        root.addView(button("Clear the log") {
+            UpdateLog.clear(this)
+            showLog()
+        })
+
         root.addView(sectionTitle("Last run"))
         crashBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(crashBox)
@@ -155,12 +176,14 @@ class SettingsActivity : AppCompatActivity() {
         root.addView(button("Close") { finish() })
 
         refreshAccess()
+        showLog()
         showCrash()
     }
 
     override fun onStart() {
         super.onStart()
         refreshAccess()
+        showLog()
         versionLine.text = "Installed: ${Updater.installedName(this)} (build ${Updater.installedCode(this)})"
     }
 
@@ -215,34 +238,54 @@ class SettingsActivity : AppCompatActivity() {
     private fun updateNow() {
         val release = pending ?: return
 
+        // Ask before downloading, not after: "unknown sources" is the switch that
+        // decides whether a session can ever become an installed app, and finding
+        // that out at the end is what made the last build look broken.
         if (!Updater.canRequestInstall(this)) {
             installAfterPermission = true
-            noteLine.text = "Android needs one permission: allow this app to install updates."
-            unknownSources.launch(
-                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")),
-            )
+            UpdateLog.add(this, "unknown sources is off → opening the Android setting")
+            noteLine.setTextColor(Color.parseColor("#8A5A00"))
+            noteLine.text = "Android needs one permission first: allow this app to install updates. " +
+                "The setting is open — turn on “Allow from this source”, then come back."
+            runCatching {
+                unknownSources.launch(
+                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")),
+                )
+            }.onFailure {
+                noteLine.text = "Open Settings → Apps → Nick Bridge → Install unknown apps and switch it on."
+            }
             return
         }
 
+        performUpdate(release)
+    }
+
+    private fun performUpdate(release: NickRelease) {
         actions.removeAllViews()
         progress.visibility = View.VISIBLE
         progress.progress = 0
-        noteLine.text = "Downloading ${release.versionName}…"
+        noteLine.setTextColor(Color.DKGRAY)
+        noteLine.text = "Preparing ${release.versionName}…"
 
         io.execute {
             val outcome = runCatching {
-                val file = Updater.download(this, release) { percent ->
+                // a half-finished attempt should not download 8 MB again
+                val cached = Updater.cachedFor(this, release)
+                val file = cached ?: Updater.download(this, release) { percent ->
                     runOnUiThread { progress.progress = percent }
                 }
+                if (cached != null) UpdateLog.add(this, "update: reusing the cached APK (${cached.length()} bytes)")
 
                 // the gate that makes an in-app updater safe
                 if (!Updater.signatureMatches(this, file)) {
                     file.delete()
+                    UpdateLog.add(this, "update: signature mismatch — refused")
                     error(
                         "That APK is signed with a different key than the app installed here. " +
                             "Android would refuse it, and letting it through would mean trusting a different publisher.",
                     )
                 }
+                UpdateLog.add(this, "update: signature matches the installed app")
 
                 val code = Updater.apkVersionCode(this, file.absolutePath)
                 if (code != null && code <= Updater.installedCode(this)) {
@@ -250,23 +293,25 @@ class SettingsActivity : AppCompatActivity() {
                     error("That release is not newer than what you already have.")
                 }
 
-                Updater.install(this, file).getOrThrow()
+                val mechanism = Updater.install(this, file).getOrThrow()
+                mechanism
             }
 
             runOnUiThread {
                 progress.visibility = View.GONE
                 outcome.fold(
-                    onSuccess = {
+                    onSuccess = { mechanism ->
                         noteLine.setTextColor(Color.parseColor("#1B5E20"))
-                        noteLine.text = "Downloaded, signature verified, handed to Android's installer. " +
-                            "Tap Install when it appears — the cached file is deleted once it succeeds."
+                        noteLine.text = "Handed to $mechanism. If the install screen is not in front, " +
+                            "check the notification shade — and the log below says exactly what was sent."
                     },
-                    onFailure = { error ->
+                    onFailure = { failure ->
                         noteLine.setTextColor(Color.parseColor("#B00020"))
-                        noteLine.text = "Update failed: ${error.message}"
+                        noteLine.text = "Update failed: ${failure.message}"
                         pending?.let { offer(it) }
                     },
                 )
+                showLog()
             }
         }
     }
@@ -329,6 +374,23 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun granted(permission: String) = checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    /* ------------------------------------------------------------------- log */
+
+    private fun showLog() {
+        if (!::logBox.isInitialized) return
+        logBox.removeAllViews()
+        val text = UpdateLog.tail(this, 3000)
+        logBox.addView(
+            TextView(this).apply {
+                this.text = text.ifBlank { "Nothing yet — press Check for updates." }
+                textSize = 11f
+                typeface = Typeface.MONOSPACE
+                setTextIsSelectable(true)
+                setPadding(0, 8, 0, 8)
+            },
+        )
+    }
 
     /* ----------------------------------------------------------------- crash */
 

@@ -5,7 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.util.Log
+import androidx.core.content.FileProvider
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -153,6 +155,7 @@ object Updater {
         val dest = File(ctx.cacheDir, APK_NAME)
         if (dest.exists() && !dest.delete()) error("could not clear the old download")
 
+        UpdateLog.add(ctx, "download: ${release.tag} → ${release.apkUrl}")
         http.newCall(Request.Builder().url(release.apkUrl).build()).execute().use { response ->
             if (!response.isSuccessful) error("download failed (${response.code})")
             val body = response.body ?: error("empty download")
@@ -175,6 +178,7 @@ object Updater {
         if (!dest.exists()) error("the download vanished")
         // a truncated APK would fail at install time with a message nobody can act on
         if (dest.length() < 1_000_000) error("the download was truncated (${dest.length()} bytes)")
+        UpdateLog.add(ctx, "download: ${dest.length()} bytes in the cache")
         return dest
     }
 
@@ -225,19 +229,47 @@ object Updater {
     fun canRequestInstall(ctx: Context): Boolean =
         runCatching { ctx.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
 
-    /** Hands the APK to Android's Package Installer. Blocking-ish; call off main. */
-    fun install(ctx: Context, apk: File): Result<Unit> = runCatching {
+    /**
+     * Hands the APK to Android's installer.
+     *
+     * Returns the mechanism that worked, so the screen can say it out loud:
+     * "PackageInstaller session 42" or "the system installer".
+     *
+     * The fallback is not decoration. A session can be created, written and
+     * committed and still produce no visible installer on an OEM build that does
+     * not surface the confirmation activity — which is exactly the failure that
+     * looked like "it downloads and then nothing happens". ACTION_VIEW on a
+     * FileProvider URI asks whichever package installer the phone has, the same
+     * one a browser uses, and that one always shows up.
+     */
+    fun install(ctx: Context, apk: File): Result<String> = runCatching {
+        val viaSession = runCatching { installWithSession(ctx, apk) }
+        viaSession.getOrElse { failure ->
+            UpdateLog.add(ctx, "PackageInstaller failed: ${failure.message ?: failure.javaClass.simpleName}")
+            installWithSystem(ctx, apk)
+            UpdateLog.add(ctx, "installer: fell back to ACTION_VIEW (system installer)")
+            "the system installer"
+        }
+    }
+
+    private fun installWithSession(ctx: Context, apk: File): String {
         val installer = ctx.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(ctx.packageName)
+            setSize(apk.length())
         }
         val sessionId = installer.createSession(params)
+        UpdateLog.add(ctx, "installer: session $sessionId created for ${ctx.packageName}")
+
         installer.openSession(sessionId).use { session ->
             apk.inputStream().use { input ->
                 session.openWrite("nick.apk", 0, apk.length()).use { output ->
                     input.copyTo(output)
+                    session.fsync(output)
                 }
             }
+            UpdateLog.add(ctx, "installer: ${apk.length()} bytes written into the session")
+
             val callback = Intent(ctx, InstallReceiver::class.java)
                 .setAction(InstallReceiver.ACTION_INSTALL_STATUS)
                 .setPackage(ctx.packageName)
@@ -248,7 +280,27 @@ object Updater {
                 PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
             session.commit(pending.intentSender)
+            UpdateLog.add(ctx, "installer: commit sent, waiting for the system's answer")
         }
+        return "PackageInstaller session $sessionId"
+    }
+
+    /** The path every phone understands: a file:// style handover, done safely. */
+    private fun installWithSystem(ctx: Context, apk: File) {
+        val uri: Uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.updates", apk)
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(intent)
+    }
+
+    /** A cached APK is only reused when it is the release we are being offered. */
+    fun cachedFor(ctx: Context, release: NickRelease): File? {
+        val file = cachedApk(ctx)
+        if (!file.exists() || file.length() < 1_000_000) return null
+        val code = apkVersionCode(ctx, file.absolutePath) ?: return null
+        return if (code == release.versionCode) file else null
     }
 
     /* --------------------------------------------------------------- cleanup */
