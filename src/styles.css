@@ -396,3 +396,11 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 /* device truth: which phone your commands actually reach */
 .banner.warn { background: rgba(255, 196, 87, 0.09); border: 1px solid rgba(255, 196, 87, 0.3); color: #ffdd9e; }
 .banner.ok   { background: rgba(124, 247, 212, 0.08); border: 1px solid rgba(124, 247, 212, 0.3); color: var(--mint); }
+
+/* the two values that go into the build form */
+.pairstep {
+  display: flex; align-items: center; gap: 8px; margin: 6px 0;
+  background: #06070c; border: 1px solid var(--line); border-radius: 9px; padding: 7px 9px;
+}
+.pairstep > code { flex: 1; font-size: 11.5px; color: var(--text); }
+.pairstep > span { flex: 0 0 auto; }

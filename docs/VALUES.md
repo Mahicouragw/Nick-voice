@@ -87,6 +87,40 @@ This is the address the APK dials. There is no "get" — you create it by deploy
 
 Render's free tier sleeps after 15 minutes idle. First request wakes it in ~20 s — so if the APK says `offline`, open the console URL once, then tap the tile again.
 
+
+---
+
+## The APK build form — exactly which box takes what
+
+Open <https://github.com/Mahicouragw/Nick-voice/actions/workflows/android-apk.yml>
+→ **Run workflow** (right side). There are five boxes; you only touch two.
+
+| Box | What goes in it | Where it comes from |
+|---|---|---|
+| `server_url` | `https://nick-xxxx.onrender.com` — no trailing slash, `https://`, not `wss://` | your Render URL |
+| `bridge_token` | `nickc93462…` | **Settings → Setup → Box 2 → Copy** (the server generated it) |
+| `app_id` | leave `com.nick.bridge` | default |
+| `version_code` | any number higher than last time (`4`, `5`, …) | you pick |
+| `version_name` | `0.4.0` | you pick |
+
+Then the green **Run workflow** button. ~3 minutes later a Release appears with
+the `.apk`. Install it: **it is already paired — nothing to paste on the phone.**
+
+**You do not invent the token.** The server makes one on first boot, keeps it in
+`.data/bridge-token` (mode 600), and shows it at Settings → Setup. It survives
+restarts, so an APK built in March still connects in June.
+
+If you *did* set `NICK_BRIDGE_TOKEN` yourself, that value wins — copy it from
+wherever you set it (Render → Environment), not from the page.
+
+### Symptom → cause
+
+| After installing | Cause |
+|---|---|
+| `error: 401` / `offline` and never connects | the token in the build doesn't match the server's. Rebuild using Box 2's current value |
+| connects, then the console still shows the simulator | the phone connected to a *different* server than the page you are looking at |
+| `error: …` with a `localhost` string in it | `server_url` was a localhost/dev URL; it must be the public `https://` one |
+
 ---
 
 ## 2. Gemini key (the one to get first)

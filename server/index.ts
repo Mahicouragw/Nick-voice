@@ -27,6 +27,7 @@ import { runTool } from './tools.ts';
 import { makeStore, type PublishedRow } from './store.ts';
 import { sftExamples, stats, toJsonl, toPlain } from './training.ts';
 import { createBridgeHub, type BridgeDevice } from './bridge.ts';
+import { bridgeToken } from './tokens.ts';
 import type { AgentEvent, MediaFile } from '../shared/types.ts';
 
 const PORT = Number(process.env.PORT ?? 5173);
@@ -47,7 +48,8 @@ const currentProvider = () => detectProvider(providerEnv());
  */
 let liveSession: string | null = null;
 
-const hub = createBridgeHub(process.env.NICK_BRIDGE_TOKEN, { activeSession: () => liveSession });
+const bridge = await bridgeToken();
+const hub = createBridgeHub(bridge.token, { activeSession: () => liveSession });
 
 /** When the phone arrives, it becomes the device — no button to remember. */
 hub.onAttach((sessionId, device) => {
@@ -174,12 +176,17 @@ function bootstrap(s: Session) {
       : null,
     store: store.kind,
     device: isBridge(s) ? { mode: 'bridge', label: (s.device as BridgeDevice).label } : { mode: 'sim', label: 'Android simulator' },
-    // stable when a token is configured: no session id, so it survives refreshes
-    bridgePath: process.env.NICK_BRIDGE_TOKEN ? '/bridge?token=<owner-token>' : `/bridge?session=${s.id}`,
+    // always a stable URL now: the phone authenticates with the token, so the
+    // string no longer contains a per-browser session id
+    bridgePath: '/bridge?token=<bridge-token>',
     bridge: {
       connected: hub.count(),
       label: hub.label(),
-      requiresToken: !!process.env.NICK_BRIDGE_TOKEN,
+      requiresToken: true,
+      tokenSource: bridge.source,
+      // revealed only while the server is unlocked (no NICK_OWNER_TOKEN); once
+      // locked, the UI fetches it with the owner token instead
+      token: ownerOpen ? bridge.token : null,
     },
     quota: { modelRuns: s.modelRuns, cap: DAILY_MODEL_RUNS },
     owner: { locked: !ownerOpen },
@@ -457,6 +464,23 @@ app.post('/api/stop', (req, res) => {
 });
 
 /* ------------------------------------------------------------------- vision */
+
+/* -------------------------------------------------------------- bridge token */
+
+/**
+ * The one value a user has to paste, and only into a build form. Owner-gated,
+ * because whoever has it can pair a device to this server.
+ */
+app.get('/api/bridge/token', (req, res) => {
+  if (!requireOwner(req, res)) return;
+  res.json({
+    token: bridge.token,
+    source: bridge.source,
+    serverUrl: `${req.protocol}://${req.get('host')}`,
+    path: `/bridge?token=${bridge.token}`,
+    workflow: 'https://github.com/Mahicouragw/Nick-voice/actions/workflows/android-apk.yml',
+  });
+});
 
 /* ------------------------------------------------------------------- owner */
 
