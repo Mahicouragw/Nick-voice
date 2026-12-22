@@ -162,7 +162,9 @@ jobs:
           else
             NOTE="**Debug-signed test build.** Package \`com.nick.bridge.debug\`, so it installs *alongside* your app and will not update over the existing one. Add the keystore secrets to get the in-place build."
           fi
-          gh release create "$TAG" "$APK" "$APK.sha256" \
+          PRERELEASE=""
+          [ "$SIGNED" = "true" ] || PRERELEASE="--prerelease"
+          gh release create "$TAG" "$APK" "$APK.sha256" $PRERELEASE \
             --title "Nick Bridge $VN (build ${{ github.run_number }})" \
             --notes "$NOTE
 
