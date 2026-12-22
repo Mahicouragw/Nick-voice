@@ -161,6 +161,17 @@ class SettingsActivity : AppCompatActivity() {
 
         /* ----------------------------------------------------------- last run */
 
+        root.addView(sectionTitle("Diagnostics"))
+        root.addView(paragraph("Four checks, in order: is there a URL, does the host answer, is the bridge locked, does the socket open. Share the result instead of describing it."))
+        root.addView(button("Run diagnostics") {
+            UpdateLog.add(this, "—— diagnostics ——")
+            showLog()
+            io.execute {
+                Doctor.run(this) { line -> runOnUiThread { UpdateLog.add(this, line); showLog() } }
+                runOnUiThread { showLog() }
+            }
+        })
+
         root.addView(sectionTitle("Update log"))
         logBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(logBox)

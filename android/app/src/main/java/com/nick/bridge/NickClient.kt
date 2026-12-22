@@ -33,7 +33,13 @@ class NickClient(
     private val main = Handler(Looper.getMainLooper())
     private val http = OkHttpClient.Builder()
         .pingInterval(20, TimeUnit.SECONDS)
+        // a free-tier server that is asleep takes ~50s to wake. Waiting forever
+        // is what made the app look frozen; 25s then a sentence is kinder.
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.SECONDS)
         .build()
+    /** the server's first frame, so "connected" means the server agreed */
+    @Volatile private var welcomed = false
     private var socket: WebSocket? = null
     @Volatile private var connected = false
     /** set by disconnect() so a late onFailure cannot start a reconnect loop */
@@ -46,7 +52,16 @@ class NickClient(
         socket = http.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
                 connected = true
+                welcomed = false
                 onState("connected")
+
+                // Android said the socket is open; if the server never says hello,
+                // this is not a network problem and it must not stay silent
+                main.postDelayed({
+                    if (!welcomed && !stopped) {
+                        onState("offline: the socket opened but the server never said hello — that deploy is older than this app (redeploy from main)")
+                    }
+                }, 20_000)
                 ws.send(
                     JSONObject().apply {
                         put("type", "hello")
@@ -62,6 +77,7 @@ class NickClient(
                 val msg = try { JSONObject(text) } catch (_: Exception) { return }
                 when (msg.optString("type")) {
                     "welcome" -> {
+                        welcomed = true
                         // the server tells us which session we are attached to; the
                         // talk screen sends it back so a spoken goal runs here, on
                         // this phone, instead of on a fresh simulator

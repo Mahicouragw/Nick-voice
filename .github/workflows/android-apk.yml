@@ -8,7 +8,7 @@ on:
       app_id:
         description: "applicationId — must match the existing install"
         required: false
-        default: "com.nick.bridge"
+        default: "com.nick.bridge5"
       version_code:
         description: "versionCode (must be higher than the installed build)"
         required: false
@@ -31,6 +31,16 @@ on:
         default: ""
   push:
     tags: ["apk-*"]
+    # A run on the default branch is what *creates* the debug key cache the other
+    # branches restore. GitHub scopes caches per branch: a cache made on a feature
+    # branch is invisible to every other branch, so each new branch generated its
+    # own key and its APK could not install over the previous one — "package
+    # conflicts with an existing package". Caches from the default branch are
+    # visible everywhere, so main seeds it once and every branch reuses it.
+    branches: [main]
+    paths:
+      - "android/**"
+      - ".github/workflows/android-apk.yml"
 
 # Publishing the APK to a Release needs write access to the repo contents.
 permissions:
@@ -117,6 +127,18 @@ jobs:
         with:
           path: ~/.android/debug.keystore
           key: nick-debug-keystore-${{ github.repository }}
+          restore-keys: |
+            nick-debug-keystore-${{ github.repository }}
+
+      - name: Say which key this build will use
+        if: steps.key.outputs.signed != 'true'
+        run: |
+          if [ -f ~/.android/debug.keystore ]; then
+            echo "reusing the cached debug key (this build can update older builds of the same package)"
+            keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | grep -E "SHA1|SHA-256" || true
+          else
+            echo "::warning title=No cached debug key::this build gets a fresh key, so it will NOT install over a previous build of the same package. Push to main once to seed the cache."
+          fi
 
       # We have never compiled this Kotlin in the authoring environment, so this
       # step is also the first real compile. Fix errors here, not on your phone.
@@ -128,7 +150,7 @@ jobs:
           if [ "${{ steps.key.outputs.signed }}" = "true" ]; then TASK=":app:assembleRelease"; fi
           echo "gradle $TASK"
           gradle --no-daemon "$TASK" \
-            -PappId="${{ github.event.inputs.app_id || 'com.nick.bridge' }}" \
+            -PappId="${{ github.event.inputs.app_id || 'com.nick.bridge5' }}" \
             -PversionCode="${{ github.event.inputs.version_code || '2' }}" \
             -PversionName="${{ github.event.inputs.version_name || '0.2.0' }}" \
             -PserverUrl="${{ github.event.inputs.server_url }}" \
