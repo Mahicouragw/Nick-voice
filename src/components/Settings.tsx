@@ -24,7 +24,7 @@ export function SettingsPanel({
   speaking: boolean;
   setSpeaking: (v: boolean) => void;
 }) {
-  const [tab, setTab] = useState<'model' | 'skills' | 'device' | 'safety' | 'learning'>('model');
+  const [tab, setTab] = useState<'setup' | 'model' | 'skills' | 'device' | 'safety' | 'learning'>('setup');
   const [copied, setCopied] = useState(false);
   const [keys, setKeys] = useState<any>(null);
   const [keyDraft, setKeyDraft] = useState<Record<string, string>>({});
@@ -126,6 +126,9 @@ export function SettingsPanel({
         </div>
 
         <div className="tabs">
+          <button className={tab === 'setup' ? 'tab on' : 'tab'} onClick={() => setTab('setup')}>
+            Setup
+          </button>
           <button className={tab === 'model' ? 'tab on' : 'tab'} onClick={() => setTab('model')}>
             Model
           </button>
@@ -142,6 +145,99 @@ export function SettingsPanel({
             Learning
           </button>
         </div>
+
+        {tab === 'setup' && (
+          <div className="settings-body">
+            <h3>Everything Nick needs, and where it comes from</h3>
+            <p className="muted small">
+              Nick runs with none of this — recipes work offline. Each row turns one more thing on, and you can
+              stop after any row. Full click-by-click version: <code>docs/VALUES.md</code>.
+            </p>
+            <div className="keys">
+              <div className="key-row active">
+                <div className="key-head">
+                  <strong>1. Server URL <span className="pill">ready</span></strong>
+                  <span className="dotline on">{location.host}</span>
+                </div>
+                <p className="tiny muted">
+                  You are on it. Your phone pairs to <code style={{ wordBreak: 'break-all' }}>{bridgeUrl}</code>{' '}
+                  — same page, Device tab, one Copy button. It only works from a <em>deployed</em> address: a
+                  localhost tab would hand the phone a URL it can never reach.
+                </p>
+                <div className="row-actions">
+                  <button className="ghost" onClick={() => navigator.clipboard?.writeText(bridgeUrl)}>
+                    Copy bridge URL
+                  </button>
+                  <a className="ghost linkbtn" href="https://dashboard.render.com/blueprints" target="_blank" rel="noreferrer">
+                    Deploy free on Render ↗
+                  </a>
+                </div>
+              </div>
+
+              <div className="key-row">
+                <div className="key-head">
+                  <strong>2. A model key <span className="pill">{keys?.active ? 'set' : 'optional'}</span></strong>
+                  <span className={`dotline ${keys?.active ? 'on' : ''}`}>
+                    {keys?.active ? `${keys.active.label} (${keys.active.model})` : 'recipes only'}
+                  </span>
+                </div>
+                <p className="tiny muted">
+                  Makes Nick improvise on screens it does not recognise, and — with Gemini — see the camera and
+                  your screen. Free, no card.
+                </p>
+                <div className="row-actions">
+                  <a className="ghost linkbtn" href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">
+                    Get a Gemini key ↗
+                  </a>
+                  <button className="ghost" onClick={() => setTab('model')}>
+                    Paste it →
+                  </button>
+                </div>
+              </div>
+
+              <div className="key-row">
+                <div className="key-head">
+                  <strong>3. Database <span className="pill">{storage?.kind === 'supabase' ? 'set' : 'optional'}</span></strong>
+                  <span className={`dotline ${storage?.kind === 'supabase' ? 'on' : ''}`}>
+                    {storage?.kind === 'supabase' ? 'Supabase Postgres' : 'local JSON file'}
+                  </span>
+                </div>
+                <p className="tiny muted">
+                  Keeps runs, the audit log and what Nick learned after a restart. The <code>nick_*</code> tables
+                  already exist in your project — you only paste two strings.
+                </p>
+                <div className="row-actions">
+                  <a className="ghost linkbtn" href="https://supabase.com/dashboard/project/_/settings/api-keys" target="_blank" rel="noreferrer">
+                    Supabase API keys ↗
+                  </a>
+                  <button className="ghost" onClick={() => setTab('device')}>
+                    Paste them →
+                  </button>
+                </div>
+              </div>
+
+              <div className="key-row">
+                <div className="key-head">
+                  <strong>4. Phone app <span className="pill">APK</span></strong>
+                  <span className="dotline">installs alongside</span>
+                </div>
+                <p className="tiny muted">
+                  The bridge: accessibility hands, optional screen capture, one Quick Settings tile. Paste row
+                  1's URL into it and press Connect — no other settings live on the phone.
+                </p>
+                <div className="row-actions">
+                  <a className="ghost linkbtn" href="https://github.com/Mahicouragw/Nick-voice/releases" target="_blank" rel="noreferrer">
+                    Download the APK ↗
+                  </a>
+                </div>
+              </div>
+            </div>
+            <p className="tiny muted">
+              Publishing keys (YouTube, Instagram) are optional and live only in the server environment —
+              without them a post is recorded as a dry run and labelled that way.
+            </p>
+          </div>
+        )}
 
         {tab === 'model' && (
           <div className="settings-body">

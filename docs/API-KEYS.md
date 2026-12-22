@@ -1,5 +1,10 @@
 # API keys — where to get them, where to put them
 
+> This page is the model keys only. For **every** value Nick takes (server URL,
+> Supabase, YouTube, Instagram, APK signing) in one table, see
+> [`VALUES.md`](VALUES.md) — and the app itself has **Settings → Setup** with the
+> same list and live status.
+
 **You need exactly one, and it's free.** Nick works with none, but the first key
 is the difference between "does what it knows" and "figures out the rest".
 

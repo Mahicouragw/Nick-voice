@@ -4,15 +4,19 @@
 FROM node:22-slim
 
 WORKDIR /app
-ENV NODE_ENV=production
 ENV PORT=5173
 
-# deps first so a code change doesn't reinstall the world
+# deps first so a code change doesn't reinstall the world.
+# --include=dev matters: vite/tsc are build tools, and npm omits devDependencies
+# while NODE_ENV=production, which used to fail the build with "vite: not found".
 COPY package*.json ./
-RUN npm ci --no-audit --no-fund
+RUN npm ci --include=dev --no-audit --no-fund
 
 COPY . .
 RUN npm run build
+
+# only now claim production: from here on, devDependencies are irrelevant
+ENV NODE_ENV=production
 
 # runtime state (audit json, render plans) survives a restart if mounted
 RUN mkdir -p /app/.data
