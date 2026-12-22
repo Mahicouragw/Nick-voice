@@ -1,1 +1,1 @@
-<resources><string name="accessibility_description">Allows Nick Voice to perform the on-screen actions you request.</string></resources>
+<resources><string name="accessibility_description">Allows Nick Voice to perform requested on-screen actions and read visible labels when you invoke its accessibility shortcut. Avoid sensitive screens; speech may be heard by others.</string></resources>

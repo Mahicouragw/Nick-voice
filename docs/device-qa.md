@@ -18,3 +18,7 @@
 - [ ] With notification access disabled, media commands explain the permission; enable it explicitly and start exactly one media session. Test play, pause, toggle, next, previous and 15-second seek in each supported phrase language; verify actual playback, not merely a submitted action.
 - [ ] Stop all sessions, then start multiple sessions; verify no blind action is sent. Revoke access while running, test unsupported seek/no duration and accessibility fallback with correct/incorrect foreground package. Test TalkBack and notification privacy on target OEMs.
 - [ ] Check update card expand/collapse, version codes and state labels; verify no false APK verification status, no unsolicited install, and cancellation/discard/lease behavior using controlled signed test releases.
+
+## Screen-label shortcut (experimental)
+
+On the target device, enable Nick Voice's Accessibility service and assign its system accessibility shortcut. Open an app with non-sensitive, accessible labels; invoke the shortcut, confirm labels are spoken once, then invoke while speaking to stop. Check TalkBack coexistence, denied/revoked service, locked screen, secure/password and editable fields, app with no labels, rapid repeated activation, rotation, backgrounding and service disable/re-enable. No data should be stored by Nick Voice. Other labels can still contain private information and the TTS engine's network behavior depends on the device. This is not a test of screenshots, video understanding or continuous screen watching.

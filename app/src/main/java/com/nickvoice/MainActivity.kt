@@ -252,6 +252,7 @@ class MainActivity : ComponentActivity() {
             Text("Nick Voice", style = MaterialTheme.typography.headlineMedium)
             Text("Push to talk, then say: open Instagram and go to profile. Voice commands run immediately.")
             Text("Accessibility service: ${if (service == null) "off" else "connected"}")
+            Text("Screen labels (experimental): enable Nick Voice and its accessibility shortcut in Android settings. In another app, use that shortcut to hear visible labels; use it again while speaking to stop. Avoid private screens or shared speakers. Editable and password fields are skipped, but other sensitive labels can still be read. The system text-to-speech provider may use the network. No continuous watching or image understanding yet.")
             OutlinedButton(onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text("Accessibility settings") }
             Text("Media access: ${if (mediaAccess) "connected" else "off"}. Notification access exposes notifications to this service; Nick Voice does not read or store their contents.")
             OutlinedButton(onClick = {

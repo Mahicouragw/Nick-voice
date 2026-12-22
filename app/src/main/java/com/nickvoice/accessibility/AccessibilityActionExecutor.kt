@@ -1,6 +1,9 @@
 package com.nickvoice.accessibility
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityButtonController
+import android.speech.tts.TextToSpeech
+import java.util.Locale
 import android.content.Intent
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
@@ -19,14 +22,70 @@ class NickAccessibilityService : AccessibilityService() {
         private val state = MutableStateFlow<NickAccessibilityService?>(null)
         val connected: StateFlow<NickAccessibilityService?> = state
     }
-    override fun onServiceConnected() { super.onServiceConnected(); state.value = this }
+    private var reader: TextToSpeech? = null
+    private var readerReady = false
+    private val shortcut = object : AccessibilityButtonController.AccessibilityButtonCallback() {
+        override fun onClicked(controller: AccessibilityButtonController) {
+            val tts = reader
+            if (tts == null || !readerReady) return
+            if (tts.isSpeaking) { tts.stop(); return }
+            val description = describeVisibleLabels()
+            tts.language = Locale.getDefault()
+            tts.speak(description, TextToSpeech.QUEUE_FLUSH, null, "nick_screen_summary")
+        }
+    }
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        state.value = this
+        reader = TextToSpeech(this) { readerReady = it == TextToSpeech.SUCCESS }
+        accessibilityButtonController.registerAccessibilityButtonCallback(shortcut)
+    }
+    /** Called only when the user invokes the system accessibility shortcut. Nothing is retained. */
+    private fun describeVisibleLabels(): String {
+        val root = rootInActiveWindow ?: return "Screen information is unavailable."
+        val pkg = root.packageName?.toString()
+        if (pkg.isNullOrBlank() || pkg == packageName) { root.recycle(); return "Open another app and use the accessibility shortcut again." }
+        val pending = java.util.ArrayDeque<AccessibilityNodeInfo>()
+        val labels = linkedSetOf<String>()
+        pending.add(root)
+        var visited = 0
+        var remaining = 800
+        try {
+            while (pending.isNotEmpty() && visited < 150 && remaining > 0) {
+                val node = pending.removeFirst()
+                try {
+                    visited++
+                    if (node.packageName?.toString() != pkg || !node.isVisibleToUser || node.isPassword || node.isEditable) continue
+                    val label = (node.contentDescription ?: node.text)?.toString()?.trim()?.replace(Regex("\\s+"), " ")
+                    if (!label.isNullOrBlank()) {
+                        val safe = label.take(minOf(160, remaining))
+                        if (labels.add(safe)) remaining -= safe.length
+                    }
+                    for (i in 0 until minOf(node.childCount, 150 - visited - pending.size)) {
+                        node.getChild(i)?.let { pending.add(it) }
+                    }
+                } finally { node.recycle() }
+            }
+        } finally { while (pending.isNotEmpty()) pending.removeFirst().recycle() }
+        return if (labels.isEmpty()) "No accessible screen labels found. Images and protected content may not be available."
+        else "Visible screen labels: " + labels.joinToString(". ")
+    }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
-    override fun onInterrupt() = Unit
-    override fun onUnbind(intent: Intent?): Boolean {
+    override fun onInterrupt() { reader?.stop() }
+    private fun closeReader() {
+        accessibilityButtonController.unregisterAccessibilityButtonCallback(shortcut)
+        readerReady = false
+        reader?.stop(); reader?.shutdown(); reader = null
         if (state.value === this) state.value = null
+    }
+    override fun onUnbind(intent: Intent?): Boolean {
+        closeReader()
         return super.onUnbind(intent)
     }
-    override fun onDestroy() { if (state.value === this) state.value = null; super.onDestroy() }
+    override fun onDestroy() {
+        closeReader()
+        super.onDestroy()
+    }
 }
 
 /** Invoke on the main thread. This intentionally implements only a narrow, visible subset. */
