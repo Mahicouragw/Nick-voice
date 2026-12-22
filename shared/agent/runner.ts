@@ -254,7 +254,12 @@ export class AgentRunner {
               done: this.audit.slice(-8).map((a) => a.detail),
             });
             if (seen.say) this.say(seen.say);
-            if (seen.steps?.length) queue = [...seen.steps, ...queue];
+            // asking for another camera frame when we are holding one is a loop,
+            // not a plan; with no model key that is exactly what the heuristic says
+            const extra = (seen.steps ?? []).filter(
+              (a) => !(a.verb === 'camera' && frame.source === 'camera'),
+            );
+            if (extra.length) queue = [...extra, ...queue];
           } catch (err) {
             this.emit({
               type: 'error',

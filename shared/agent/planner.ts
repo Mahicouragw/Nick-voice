@@ -316,6 +316,16 @@ export class HybridPlanner implements Planner {
   }
 
   async plan(ctx: PlanContext): Promise<Plan> {
+    // a picture beats a recipe: when the device just handed us an image, the
+    // whole point is to let the model look at it, so the model goes first
+    if (ctx.frame && this.model) {
+      try {
+        const seen = await this.model.plan(ctx);
+        if (seen.steps.length || seen.say) return seen;
+      } catch {
+        // a vision call that fails should not stop the run
+      }
+    }
     const quick = await this.recipes.plan(ctx);
     if (quick.source === 'recipe') return quick;
     if (this.model) {

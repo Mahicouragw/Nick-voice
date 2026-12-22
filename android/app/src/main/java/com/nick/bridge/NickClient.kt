@@ -61,7 +61,14 @@ class NickClient(
             override fun onMessage(ws: WebSocket, text: String) {
                 val msg = try { JSONObject(text) } catch (_: Exception) { return }
                 when (msg.optString("type")) {
-                    "welcome" -> pushScreen(ws)
+                    "welcome" -> {
+                        // the server tells us which session we are attached to; the
+                        // talk screen sends it back so a spoken goal runs here, on
+                        // this phone, instead of on a fresh simulator
+                        val session = msg.optString("session")
+                        if (session.isNotBlank()) NickLink.session = session
+                        pushScreen(ws)
+                    }
                     "action" -> handleAction(ws, msg)
                 }
             }

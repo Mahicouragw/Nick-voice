@@ -18,6 +18,9 @@ object NickLink {
     @Volatile private var client: NickClient? = null
     @Volatile private var state: String = "offline"
 
+    /** The session this phone is the device of, as told by the server's welcome. */
+    @Volatile var session: String? = null
+
     private val listeners = mutableSetOf<(String) -> Unit>()
 
     fun isConnected(): Boolean = state == "connected"
