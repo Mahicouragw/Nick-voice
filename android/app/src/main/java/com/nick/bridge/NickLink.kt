@@ -49,6 +49,7 @@ object NickLink {
         if (NickPrefs.url(ctx) == null) return false
         if (client != null) return true
         set("connecting")
+        tickFrom(System.currentTimeMillis())
         // resolving may hit the network (asking an unlocked server for its token),
         // so it must not run on the thread that draws the screen
         Thread {
@@ -62,6 +63,27 @@ object NickLink {
             c.connect()
         }.start()
         return true
+    }
+
+    /**
+     * While a connect is in flight, say how long it has been in flight. A still
+     * "connecting…" is indistinguishable from a frozen app, and this server runs
+     * on a free tier that sleeps.
+     */
+    private fun tickFrom(startedAt: Long) {
+        Thread {
+            while (true) {
+                Thread.sleep(5_000)
+                val state = state
+                if (state != "connecting") return@Thread
+                val seconds = ((System.currentTimeMillis() - startedAt) / 1000).toInt()
+                if (seconds >= 55) {
+                    set("offline: still nothing after ${seconds}s — the free tier may be asleep; open the console URL in Chrome once to wake it")
+                    return@Thread
+                }
+                if (seconds >= 6) set("connecting… ${seconds}s")
+            }
+        }.apply { isDaemon = true }.start()
     }
 
     fun stop() {

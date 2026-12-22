@@ -30,7 +30,7 @@ android {
     defaultConfig {
         // Override with -PappId=... to match an existing install. You must keep
         // BOTH the applicationId and the signing key identical to update in place.
-        applicationId = (project.findProperty("appId") as String?) ?: "com.nick.bridge"
+        applicationId = (project.findProperty("appId") as String?) ?: "com.nick.bridge5"
         minSdk = 31
         targetSdk = 35
         versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 1

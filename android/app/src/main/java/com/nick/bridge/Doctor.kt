@@ -1,0 +1,132 @@
+package com.nick.bridge
+
+import android.content.Context
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * Why is it not connecting?
+ *
+ * "It says connecting and it does not connect, and my internet is fine" is the
+ * most expensive sentence in this project, because every answer to it was a
+ * guess. This runs the four things that can be wrong, in order, and writes what
+ * each one actually said:
+ *
+ *   1. is there a URL at all, and what does the app think it is
+ *   2. does the host answer HTTP  (/api/health)
+ *   3. is the bridge locked        (/api/bridge/token → 200 or 401)
+ *   4. does the socket open, and does the server say hello
+ *
+ * The output goes to the same panel as the update log, so the next message can
+ * be a screenshot instead of a description.
+ */
+object Doctor {
+
+    fun run(ctx: Context, log: (String) -> Unit) {
+        val saved = NickPrefs.url(ctx)
+        log("app ${Updater.installedName(ctx)} (build ${Updater.installedCode(ctx)})")
+        log("state: ${NickLink.current()}${NickLink.session?.let { " · session $it" } ?: ""}")
+
+        if (saved == null) {
+            log("URL: none saved — press Connect on the first screen")
+            return
+        }
+        val base = AgentHttp.base(saved)
+        log("URL: ${mask(saved)}")
+        log("base: $base")
+
+        val client = OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .build()
+
+        log("1/3 health: " + http(client, "$base/api/health"))
+
+        val token = http(client, "$base/api/bridge/token")
+        log("2/3 bridge token: $token" + when {
+            token.startsWith("200") -> " — server is open, no token needed"
+            token.startsWith("401") -> " — server is LOCKED by NICK_OWNER_TOKEN; the app cannot self-pair"
+            token.startsWith("404") -> " — this deploy is older than the app; redeploy from main"
+            else -> ""
+        })
+
+        log("3/3 socket: " + socket(ctx, base))
+    }
+
+    private fun http(client: OkHttpClient, url: String): String {
+        val started = System.currentTimeMillis()
+        return try {
+            client.newCall(Request.Builder().url(url).build()).execute().use { response ->
+                val ms = System.currentTimeMillis() - started
+                "HTTP ${response.code} in ${ms}ms"
+            }
+        } catch (e: Exception) {
+            "${e.javaClass.simpleName}: ${e.message ?: "no answer"}"
+        }
+    }
+
+    private fun socket(ctx: Context, base: String): String {
+        val wsUrl = NickPrefs.resolve(ctx) ?: return "no URL to resolve"
+        val welcome = CountDownLatch(1)
+        val opened = CountDownLatch(1)
+        val started = System.currentTimeMillis()
+        var failure: String? = null
+        var session: String? = null
+
+        val client = OkHttpClient.Builder()
+            .connectTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.SECONDS)
+            .build()
+
+        val socket = client.newWebSocket(
+            Request.Builder().url(wsUrl).build(),
+            object : WebSocketListener() {
+                override fun onOpen(ws: WebSocket, response: Response) {
+                    opened.countDown()
+                }
+
+                override fun onMessage(ws: WebSocket, text: String) {
+                    if (text.contains("\"welcome\"")) {
+                        session = Regex("\"session\"\\s*:\\s*\"([^\"]+)\"").find(text)?.groupValues?.get(1)
+                        welcome.countDown()
+                    }
+                }
+
+                override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                    failure = "handshake ${response?.code ?: "failed"}: ${t.message ?: t.javaClass.simpleName}"
+                    opened.countDown()
+                    welcome.countDown()
+                }
+            },
+        )
+
+        val reachable = opened.await(25, TimeUnit.SECONDS)
+        if (!reachable) {
+            socket.cancel()
+            return "no answer in 25s — the host is asleep or unreachable (open the console in Chrome once to wake it)"
+        }
+        failure?.let {
+            socket.cancel()
+            return it
+        }
+
+        val hello = welcome.await(20, TimeUnit.SECONDS)
+        val ms = System.currentTimeMillis() - started
+        socket.cancel()
+        return if (hello) {
+            "opened + welcome in ${ms}ms${session?.let { " · session $it" } ?: ""} — this device will work"
+        } else {
+            "socket opened in ${ms}ms but no welcome — that deploy is older than this app"
+        }
+    }
+
+    private fun mask(url: String): String {
+        val cut = url.indexOf("token=")
+        return if (cut < 0) url else url.take(cut) + "token=…"
+    }
+}
