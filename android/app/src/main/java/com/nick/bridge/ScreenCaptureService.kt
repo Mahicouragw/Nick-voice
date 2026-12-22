@@ -88,7 +88,7 @@ class ScreenCaptureService : Service() {
             } finally {
                 image.close()
             }
-        }, null, android.os.Handler(android.os.Looper.getMainLooper()))
+        }, android.os.Handler(android.os.Looper.getMainLooper()))
 
         display = projection?.createVirtualDisplay(
             "nick-capture",
