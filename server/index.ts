@@ -21,7 +21,16 @@ import { RECIPES } from '../shared/agent/recipes.ts';
 import { CachedPlanner, trajectoryFrom, type Trajectory } from '../shared/agent/trajectory.ts';
 import { APPS } from '../shared/appmap.ts';
 import { screenDigest } from '../shared/text.ts';
-import { availableModels, chatWith, describeImage, detectProvider, modelFor, useModel } from './llm.ts';
+import {
+  allProviders,
+  availableModels,
+  chatAny,
+  describeAny,
+  detectProvider,
+  modelFor,
+  useModel,
+  workingProviderId,
+} from './llm.ts';
 import { PROVIDERS, clearKey, loadKeys, mask, mergeEnv, saveKey, testKey } from './keys.ts';
 import { runTool } from './tools.ts';
 import { makeStore, type PublishedRow } from './store.ts';
@@ -41,6 +50,8 @@ let store = makeStore();
 let keyBag = await loadKeys();
 const providerEnv = () => mergeEnv(keyBag);
 const currentProvider = () => detectProvider(providerEnv());
+/** every provider with a key, in preference order — the run falls through them */
+const configuredProviders = () => allProviders(providerEnv());
 /**
  * A phone that connects with the owner token attaches to whoever is using the
  * app. Tracking the last active session is what makes the device URL stable:
@@ -212,6 +223,8 @@ function bootstrap(s: Session) {
         fromEnv: !keyBag[p.id] && !!raw,
       };
     }),
+    providers: configuredProviders().map((p) => ({ id: p.id, label: p.label, model: modelFor(p), vision: p.vision })),
+    answeredBy: workingProviderId(),
     provider: provider
       ? {
           id: provider.id,
@@ -346,7 +359,9 @@ app.post('/api/run', async (req, res) => {
     s.day = today();
     s.modelRuns = 0;
   }
-  const provider = configured && s.modelRuns < DAILY_MODEL_RUNS ? configured : undefined;
+  const budgetLeft = s.modelRuns < DAILY_MODEL_RUNS;
+  const providers = configured && budgetLeft ? configuredProviders() : [];
+  const provider = providers[0];
   if (configured && !provider) {
     write({
       type: 'thought',
@@ -354,8 +369,12 @@ app.post('/api/run', async (req, res) => {
       text: `That is ${DAILY_MODEL_RUNS} model-driven runs today — the free quota has to last. Recipes still work, and the counter resets at midnight.`,
     });
   }
-  const model = provider
-    ? new LlmPlanner((messages, opts) => chatWith(provider, messages, opts), provider.label)
+  const model = providers.length
+    ? new LlmPlanner(
+        (messages, opts) => chatAny(providers, messages, opts).then((r) => r.text),
+        // the label advances when a fallback answers, so the trace shows who did
+        providers.map((p) => p.id).join(' → '),
+      )
     : undefined;
   const inner = new HybridPlanner(new OfflinePlanner(), model);
 
@@ -717,24 +736,24 @@ app.delete('/api/keys/:id', async (req, res) => {
 
 app.post('/api/vision', async (req, res) => {
   const { image, prompt } = req.body as { image?: string; prompt?: string };
-  const provider = currentProvider();
   if (!image) return res.status(400).json({ error: 'image (data URL) required' });
-  if (!provider) {
+
+  const providers = configuredProviders();
+  if (!providers.length) {
     return res.status(400).json({
       error:
-        'No model key configured. Add a free GEMINI_API_KEY (aistudio.google.com/apikey) to .env and restart — looking at camera frames needs a vision model.',
+        'No model key configured. Add a free GEMINI_API_KEY (aistudio.google.com/apikey) in Render → Environment — looking at camera frames needs a vision model.',
     });
   }
-  if (!provider.vision) {
-    return res.status(400).json({ error: `${provider.label} has no vision on ${provider.model}. Add a Gemini key for this.` });
-  }
+
   try {
-    const text = await describeImage(
-      provider,
+    const { text, provider } = await describeAny(
+      providers,
       image,
-      prompt || 'You are Nick, watching through the user\'s phone camera. Describe what you see in under 60 words, then note anything worth telling them.',
+      prompt ||
+        "You are Nick, watching through the user's phone camera. Describe what you see in under 60 words, then note anything worth telling them.",
     );
-    res.json({ text, model: provider.model });
+    res.json({ text, model: modelFor(provider), provider: provider.label });
   } catch (err) {
     res.status(502).json({ error: (err as Error).message });
   }

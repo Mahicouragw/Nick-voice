@@ -26,10 +26,19 @@ type Msg = { role: 'system' | 'user' | 'assistant'; content: any };
 
 const trim = (u: string) => u.replace(/\/+$/, '');
 
-export function detectProvider(env: Record<string, string | undefined> = process.env): ProviderConfig | null {
-  if (env.NICK_DISABLE_MODEL === '1') return null;
+/**
+ * Every provider this deployment has a key for, in the order it should be tried.
+ *
+ * This used to stop at the first one, which meant a single stale Gemini key hid a
+ * perfectly good Groq key sitting right next to it: every run failed with a
+ * Gemini error and the two other providers were never asked. One key failing is
+ * not a reason to stop when the next one is already configured.
+ */
+export function allProviders(env: Record<string, string | undefined> = process.env): ProviderConfig[] {
+  if (env.NICK_DISABLE_MODEL === '1') return [];
+  const list: ProviderConfig[] = [];
   if (env.GEMINI_API_KEY || env.GOOGLE_API_KEY) {
-    return {
+    list.push({
       id: 'gemini',
       label: 'Google Gemini (free tier)',
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
@@ -38,10 +47,10 @@ export function detectProvider(env: Record<string, string | undefined> = process
       vision: true,
       signup: 'https://aistudio.google.com/apikey',
       free: 'generous daily free quota',
-    };
+    });
   }
   if (env.GROQ_API_KEY) {
-    return {
+    list.push({
       id: 'groq',
       label: 'Groq (free tier)',
       baseUrl: 'https://api.groq.com/openai/v1',
@@ -50,10 +59,10 @@ export function detectProvider(env: Record<string, string | undefined> = process
       vision: false,
       signup: 'https://console.groq.com/keys',
       free: 'free requests per day, very low latency',
-    };
+    });
   }
   if (env.OPENROUTER_API_KEY) {
-    return {
+    list.push({
       id: 'openrouter',
       label: 'OpenRouter (free models)',
       baseUrl: 'https://openrouter.ai/api/v1',
@@ -62,10 +71,10 @@ export function detectProvider(env: Record<string, string | undefined> = process
       vision: false,
       signup: 'https://openrouter.ai/keys',
       free: 'models with :free suffix cost nothing',
-    };
+    });
   }
   if (env.OLLAMA_BASE_URL) {
-    return {
+    list.push({
       id: 'ollama',
       label: 'Ollama (on your machine)',
       baseUrl: `${trim(env.OLLAMA_BASE_URL)}/v1`,
@@ -74,10 +83,10 @@ export function detectProvider(env: Record<string, string | undefined> = process
       vision: false,
       signup: 'https://ollama.com/download',
       free: 'runs offline, nothing leaves the machine',
-    };
+    });
   }
   if (env.OPENAI_BASE_URL && env.OPENAI_API_KEY) {
-    return {
+    list.push({
       id: 'custom',
       label: 'Custom OpenAI-compatible endpoint',
       baseUrl: trim(env.OPENAI_BASE_URL),
@@ -86,9 +95,14 @@ export function detectProvider(env: Record<string, string | undefined> = process
       vision: true,
       signup: '',
       free: 'depends on the endpoint',
-    };
+    });
   }
-  return null;
+  return list;
+}
+
+/** The first configured provider. Kept for callers that only want one. */
+export function detectProvider(env: Record<string, string | undefined> = process.env): ProviderConfig | null {
+  return allProviders(env)[0] ?? null;
 }
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -193,6 +207,77 @@ export function preferredModel(ids: string[], wanted?: string): string | null {
 
   const ranked = [...clean].sort((a, b) => score(b) - score(a) || a.localeCompare(b));
   return score(ranked[0]) > 0 ? ranked[0] : null;
+}
+
+/* --------------------------------------------------------- provider fallback */
+
+/**
+ * Which provider answered last, so the next call starts there instead of paying
+ * for the same failure again.
+ */
+let preferred: string | null = null;
+
+export function workingProviderId(): string | null {
+  return preferred;
+}
+
+function ordered(list: ProviderConfig[]): ProviderConfig[] {
+  if (!preferred) return list;
+  const first = list.find((p) => p.id === preferred);
+  return first ? [first, ...list.filter((p) => p !== first)] : list;
+}
+
+/**
+ * Ask every configured provider until one answers.
+ *
+ * A stale Gemini key must not hide a working Groq key, and an OpenRouter key that
+ * is out of free credits must not hide Gemini. The failures are collected, so the
+ * error names each provider and what it said, rather than only the first.
+ */
+export async function chatAny(
+  providers: ProviderConfig[],
+  messages: Msg[],
+  opts: { json?: boolean; temperature?: number; maxTokens?: number; timeoutMs?: number } = {},
+): Promise<{ text: string; provider: ProviderConfig }> {
+  const list = ordered(providers);
+  if (!list.length) throw new LlmError('no model key configured — recipes only');
+
+  const failures: string[] = [];
+  for (const cfg of list) {
+    try {
+      const text = await chatWith(cfg, messages, opts);
+      preferred = cfg.id;
+      return { text, provider: cfg };
+    } catch (err) {
+      failures.push(`${cfg.label}: ${(err as Error).message}`);
+    }
+  }
+  throw new LlmError(failures.join(' · '));
+}
+
+/** Vision, with the same fallback — but only providers that can actually see. */
+export async function describeAny(
+  providers: ProviderConfig[],
+  dataUrl: string,
+  prompt: string,
+): Promise<{ text: string; provider: ProviderConfig }> {
+  const seeing = ordered(providers.filter((p) => p.vision));
+  if (!seeing.length) {
+    throw new LlmError(
+      'Nothing configured can see a picture. Add a free Gemini key — Groq, OpenRouter free Llama and Ollama are text-only here.',
+    );
+  }
+  const failures: string[] = [];
+  for (const cfg of seeing) {
+    try {
+      const text = await describeImage(cfg, dataUrl, prompt);
+      preferred = cfg.id;
+      return { text, provider: cfg };
+    } catch (err) {
+      failures.push(`${cfg.label}: ${(err as Error).message}`);
+    }
+  }
+  throw new LlmError(failures.join(' · '));
 }
 
 /** What this key may call, for the Settings list. */
