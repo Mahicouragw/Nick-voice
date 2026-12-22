@@ -1,0 +1,414 @@
+package com.nick.bridge
+
+import android.Manifest
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.text.InputType
+import android.view.View
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import java.util.concurrent.Executors
+
+/**
+ * Settings, and the only update mechanism the phone needs.
+ *
+ * The point of this screen is that nobody should ever again hear "uninstall it
+ * and install this other file from a chat". Check for updates asks GitHub, shows
+ * the release notes in English, downloads, proves the new file is signed with
+ * the same key as the app you are holding, and hands it to Android's own
+ * installer. The file is deleted once Android says the install worked.
+ */
+class SettingsActivity : AppCompatActivity() {
+
+    private val io = Executors.newSingleThreadExecutor()
+
+    private lateinit var versionLine: TextView
+    private lateinit var noteLine: TextView
+    private lateinit var progress: ProgressBar
+    private lateinit var actions: LinearLayout
+    private lateinit var accessBox: LinearLayout
+    private lateinit var crashBox: LinearLayout
+    private lateinit var serverField: EditText
+
+    private var pending: NickRelease? = null
+    private var installAfterPermission = false
+
+    private val permissions = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        refreshAccess()
+        toast("Permissions updated")
+    }
+
+    private val screenShare = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == RESULT_OK && data != null) {
+            ScreenCaptureService.rememberConsent(data)
+            val started = ScreenCaptureService.start(this)
+            toast(if (started) "Nick can see your screen now" else "Could not start screen capture")
+        } else {
+            toast("Screen share declined — Nick can still tap, just not see")
+        }
+        refreshAccess()
+    }
+
+    private val unknownSources = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        if (installAfterPermission) {
+            installAfterPermission = false
+            updateNow()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val scroll = ScrollView(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(56, 72, 56, 96)
+        }
+        scroll.addView(root)
+        setContentView(scroll)
+
+        root.addView(heading("Settings"))
+        root.addView(paragraph("Nick Bridge ${Updater.installedName(this)} (build ${Updater.installedCode(this)})"))
+
+        /* ------------------------------------------------------------ updates */
+
+        root.addView(sectionTitle("Updates"))
+        versionLine = paragraph("")
+        noteLine = paragraph("")
+        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            visibility = View.GONE
+        }
+        actions = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(versionLine)
+        root.addView(button("Check for updates") { check() })
+        root.addView(progress)
+        root.addView(noteLine)
+        root.addView(actions)
+
+        /* ------------------------------------------------------------- access */
+
+        root.addView(sectionTitle("Access"))
+        root.addView(paragraph("Granted once, remembered. Android still shows its own screen-share dialog when the app restarts — that one cannot be pre-approved by any app."))
+        accessBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(accessBox)
+
+        /* ------------------------------------------------------------- server */
+
+        root.addView(sectionTitle("Server"))
+        root.addView(paragraph(NickPrefs.url(this) ?: "no server saved"))
+        serverField = EditText(this).apply {
+            hint = "https://your-host"
+            setSingleLine(true)
+            inputType = InputType.TYPE_TEXT_VARIATION_URI
+            visibility = View.GONE
+            setText("")
+        }
+        root.addView(serverField)
+        root.addView(button("Change server") {
+            if (serverField.visibility == View.GONE) {
+                serverField.visibility = View.VISIBLE
+            } else {
+                val typed = serverField.text.toString().trim()
+                if (typed.isEmpty()) {
+                    toast("Type a host first")
+                } else {
+                    NickPrefs.setUrl(this, NickPrefs.normalise(typed))
+                    NickLink.stop()
+                    NickLink.start(this)
+                    toast("Saved — reconnecting")
+                    serverField.visibility = View.GONE
+                }
+            }
+        })
+        root.addView(button("Reconnect now") {
+            NickLink.stop()
+            NickLink.start(this)
+            toast("Reconnecting")
+        })
+
+        /* ----------------------------------------------------------- last run */
+
+        root.addView(sectionTitle("Last run"))
+        crashBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(crashBox)
+
+        root.addView(button("Close") { finish() })
+
+        refreshAccess()
+        showCrash()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        refreshAccess()
+        versionLine.text = "Installed: ${Updater.installedName(this)} (build ${Updater.installedCode(this)})"
+    }
+
+    override fun onDestroy() {
+        io.shutdown()
+        super.onDestroy()
+    }
+
+    /* --------------------------------------------------------------- updates */
+
+    private fun check() {
+        actions.removeAllViews()
+        pending = null
+        progress.visibility = View.GONE
+        noteLine.text = "Asking GitHub for the newest release…"
+        noteLine.setTextColor(Color.DKGRAY)
+
+        io.execute {
+            val outcome = Updater.check(this)
+            runOnUiThread {
+                outcome.fold(
+                    onSuccess = { release ->
+                        if (release == null) {
+                            noteLine.text = "You are on the latest version."
+                            actions.addView(button("Close") { finish() })
+                        } else {
+                            offer(release)
+                        }
+                    },
+                    onFailure = { error ->
+                        noteLine.text = "Could not check for updates: ${error.message}"
+                        actions.addView(button("Try again") { check() })
+                    },
+                )
+            }
+        }
+    }
+
+    private fun offer(release: NickRelease) {
+        pending = release
+        noteLine.setTextColor(Color.BLACK)
+        noteLine.text = buildString {
+            append("Update available: ${release.versionName} (build ${release.versionCode})")
+            append("\n\n")
+            append(release.notes.trim().take(2000).ifBlank { "No notes on this release." })
+        }
+        actions.removeAllViews()
+        actions.addView(button("Update to latest version") { updateNow() })
+        actions.addView(button("Later") { finish() })
+    }
+
+    private fun updateNow() {
+        val release = pending ?: return
+
+        if (!Updater.canRequestInstall(this)) {
+            installAfterPermission = true
+            noteLine.text = "Android needs one permission: allow this app to install updates."
+            unknownSources.launch(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")),
+            )
+            return
+        }
+
+        actions.removeAllViews()
+        progress.visibility = View.VISIBLE
+        progress.progress = 0
+        noteLine.text = "Downloading ${release.versionName}…"
+
+        io.execute {
+            val outcome = runCatching {
+                val file = Updater.download(this, release) { percent ->
+                    runOnUiThread { progress.progress = percent }
+                }
+
+                // the gate that makes an in-app updater safe
+                if (!Updater.signatureMatches(this, file)) {
+                    file.delete()
+                    error(
+                        "That APK is signed with a different key than the app installed here. " +
+                            "Android would refuse it, and letting it through would mean trusting a different publisher.",
+                    )
+                }
+
+                val code = Updater.apkVersionCode(this, file.absolutePath)
+                if (code != null && code <= Updater.installedCode(this)) {
+                    file.delete()
+                    error("That release is not newer than what you already have.")
+                }
+
+                Updater.install(this, file).getOrThrow()
+            }
+
+            runOnUiThread {
+                progress.visibility = View.GONE
+                outcome.fold(
+                    onSuccess = {
+                        noteLine.setTextColor(Color.parseColor("#1B5E20"))
+                        noteLine.text = "Downloaded, signature verified, handed to Android's installer. " +
+                            "Tap Install when it appears — the cached file is deleted once it succeeds."
+                    },
+                    onFailure = { error ->
+                        noteLine.setTextColor(Color.parseColor("#B00020"))
+                        noteLine.text = "Update failed: ${error.message}"
+                        pending?.let { offer(it) }
+                    },
+                )
+            }
+        }
+    }
+
+    /* ---------------------------------------------------------------- access */
+
+    private fun refreshAccess() {
+        if (!::accessBox.isInitialized) return
+        accessBox.removeAllViews()
+
+        val screenRunning = ScreenCaptureService.isRunning()
+        accessBox.addView(
+            row(
+                "Screen share",
+                when {
+                    screenRunning -> "on"
+                    ScreenCaptureService.hasConsent() -> "granted — starts with the next connect"
+                    else -> "off"
+                },
+            ) {
+                val manager = getSystemService(MediaProjectionManager::class.java)
+                screenShare.launch(manager.createScreenCaptureIntent())
+            },
+        )
+
+        accessBox.addView(
+            row("Microphone", if (granted(Manifest.permission.RECORD_AUDIO)) "on" else "off") {
+                permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            },
+        )
+
+        accessBox.addView(
+            row("Camera", if (granted(Manifest.permission.CAMERA)) "on" else "off") {
+                permissions.launch(arrayOf(Manifest.permission.CAMERA))
+            },
+        )
+
+        accessBox.addView(button("Test camera") {
+            toast("Looking through the camera…")
+            io.execute {
+                val frame = CameraFrame.dataUrl(this)
+                runOnUiThread {
+                    if (frame == null) {
+                        toast("Camera: ${CameraFrame.error() ?: "no frame"}")
+                    } else {
+                        toast("Camera works — ${frame.length / 1024} KB JPEG")
+                    }
+                }
+            }
+        })
+
+        accessBox.addView(
+            row(
+                "App access (taps)",
+                if (NickAccessibilityService.instance != null) "on" else "off",
+            ) {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            },
+        )
+    }
+
+    private fun granted(permission: String) = checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    /* ----------------------------------------------------------------- crash */
+
+    private fun showCrash() {
+        crashBox.removeAllViews()
+        val crash = NickApp.lastCrash(application)
+        if (crash == null) {
+            crashBox.addView(paragraph("No crash recorded. Good."))
+            return
+        }
+        crashBox.addView(paragraph("The app died last time. This is what it said — useful to send to Nick:"))
+        crashBox.addView(
+            TextView(this).apply {
+                text = crash.takeLast(3000)
+                textSize = 11f
+                typeface = Typeface.MONOSPACE
+                setTextIsSelectable(true)
+            },
+        )
+        crashBox.addView(button("Clear this") {
+            NickApp.clearCrash(application)
+            showCrash()
+        })
+    }
+
+    /* ------------------------------------------------------------------- ui */
+
+    private fun heading(text: String) = TextView(this).apply {
+        this.text = text
+        textSize = 24f
+        setTypeface(typeface, Typeface.BOLD)
+        setPadding(0, 0, 0, 24)
+    }
+
+    private fun sectionTitle(text: String) = TextView(this).apply {
+        this.text = text.uppercase()
+        textSize = 12f
+        setTypeface(typeface, Typeface.BOLD)
+        setPadding(0, 48, 0, 12)
+    }
+
+    private fun paragraph(text: String) = TextView(this).apply {
+        this.text = text
+        textSize = 14f
+        setPadding(0, 0, 0, 16)
+    }
+
+    private fun button(text: String, onClick: () -> Unit) = Button(this).apply {
+        this.text = text
+        isAllCaps = false
+        setOnClickListener { onClick() }
+    }
+
+    private fun row(label: String, state: String, onClick: () -> Unit): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 12, 0, 12)
+        }
+        val title = TextView(this).apply {
+            text = label
+            textSize = 15f
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val status = TextView(this).apply {
+            text = state
+            textSize = 13f
+            setPadding(16, 0, 16, 0)
+        }
+        val action = Button(this).apply {
+            text = if (state == "on" || state.startsWith("granted")) "Again" else "Allow"
+            isAllCaps = false
+            setOnClickListener { onClick() }
+        }
+        row.addView(title)
+        row.addView(status)
+        row.addView(action)
+        return row
+    }
+
+    private fun toast(message: String) {
+        runCatching { Toast.makeText(this, message, Toast.LENGTH_SHORT).show() }
+    }
+}

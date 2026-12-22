@@ -25,6 +25,10 @@ on:
         description: "Optional: the server's NICK_BRIDGE_TOKEN. Baked in so the phone pairs itself."
         required: false
         default: ""
+      notes:
+        description: "What changed — this text is what the in-app updater shows under Check for updates."
+        required: false
+        default: ""
   push:
     tags: ["apk-*"]
 
@@ -169,6 +173,8 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ github.event.inputs.notes }}
+          APP_ID: ${{ github.event.inputs.app_id }}
         run: |
           set -euo pipefail
           VN="${{ github.event.inputs.version_name || '0.2.0' }}"
@@ -178,24 +184,33 @@ jobs:
           [ -n "$APK" ] || { echo "::error title=No APK produced::look at the assemble step"; exit 1; }
           SHA=$(cd "$(dirname "$APK")" && sha256sum "$(basename "$APK")" > "$(basename "$APK").sha256" && cat "$(basename "$APK").sha256")
           BAKED="${{ github.event.inputs.server_url }}"
-          if [ "$SIGNED" = "true" ]; then
-            NOTE="Signed with your existing key — installs over your current app."
+
+          # What the phone's "Check for updates" panel shows. Ship notes written
+          # for the person holding the phone, not for a build log.
+          if [ -n "$NOTES" ]; then
+            BODY="$NOTES"
           else
-            NOTE="**Debug-signed test build.** Package \`com.nick.bridge.debug\`, so it installs *alongside* your app and will not update over the existing one. Add the keystore secrets to get the in-place build."
+            BODY="No notes were written for this build."
+          fi
+          if [ "$SIGNED" = "true" ]; then
+            BODY="$BODY
+
+          **Signed with your existing key** — this installs over the app you already have."
+          else
+            BODY="$BODY
+
+          **Debug-signed test build.** Package \`$APP_ID\` — it updates the previous build of the same package. The debug key is cached across runs, so these install over each other."
+          fi
+          if [ -n "$BAKED" ]; then
+            BODY="$BODY
+
+          **Already paired.** This build has \`$BAKED\` baked in: nothing to paste."
           fi
           PRERELEASE=""
           [ "$SIGNED" = "true" ] || PRERELEASE="--prerelease"
-          if [ -n "$BAKED" ]; then
-            NOTE="$NOTE
-
-          **Already paired.** This build has \`$BAKED\` baked in: install it, grant app access, done — no URL to paste."
-          fi
           gh release create "$TAG" "$APK" "$APK.sha256" $PRERELEASE \
             --title "Nick Bridge $VN (build ${{ github.run_number }})" \
-            --notes "$NOTE
-
-          Install: open the .apk on the phone and allow \"install unknown apps\" for Chrome.
-          Pair once with the bridge URL from Nick's Settings → Device." \
+            --notes "$BODY" \
             --target "${{ github.sha }}"
           echo "### APK published" >> "$GITHUB_STEP_SUMMARY"
           echo "https://github.com/${{ github.repository }}/releases/download/$TAG/$(basename "$APK")" >> "$GITHUB_STEP_SUMMARY"

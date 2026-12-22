@@ -1,6 +1,6 @@
 package com.nick.bridge
 
-import android.app.Activity
+import android.Manifest
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -12,135 +12,166 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
 
 /**
- * Pairing, and nothing else.
+ * One screen: what the phone is doing, and one button to make it live.
  *
- * This screen is deliberately small: one field, one button, a status line, and
- * the two permissions Android refuses to let anyone else grant. Every setting
- * that used to be in an APK — model keys, approval rules, the database, the
- * audit log — is on the server and opens in Chrome. So there is nothing here to
- * reinstall when those change, which is the whole reason the app feels empty.
- *
- * The connection itself does NOT live here. It belongs to NickLink, started by
- * the accessibility service, so closing this window does not stop the agent.
+ * The three crashes that lived here are gone. Disconnect now stops the capture
+ * service with `stopService` (it used to *start* a mediaProjection foreground
+ * service with a "STOP" action, which Android 14 kills the process for), and the
+ * permission asking is one flow instead of four buttons: microphone, camera,
+ * notifications, then the system's screen-share dialog. Everything else — the
+ * agent, the keys, the recipes — is in Chrome, and updates live in Settings.
  */
-class MainActivity : Activity() {
+class MainActivity : AppCompatActivity() {
 
     private lateinit var status: TextView
     private lateinit var whereLine: TextView
     private lateinit var urlField: EditText
-    private val captureRequest = 42
+    private lateinit var connectButton: Button
 
-    private val onState: (String) -> Unit = { s ->
-        runOnUiThread {
-            status.text = when {
-                s == "connected" -> "● connected — the agent is live"
-                s == "connecting" -> "connecting…"
-                s == "offline" -> "○ offline"
-                s.startsWith("offline:") -> "○ " + s.removePrefix("offline: ")
-                else -> "○ $s"
-            }
-            whereLine.text = "→ " + (NickPrefs.url(this@MainActivity) ?: "no URL saved")
-        }
+    private val permissions = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        // every granted permission is remembered by Android; the only one that
+        // must be re-confirmed per run is the screen-share token
+        askForScreenShare()
     }
+
+    private val screenShare = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == RESULT_OK && data != null) {
+            ScreenCaptureService.rememberConsent(data)
+            ScreenCaptureService.start(this)
+            toast("Screen share on")
+        } else {
+            toast("Screen share declined — Nick can tap, but not see")
+        }
+        render(NickLink.current())
+    }
+
+    private val onState: (String) -> Unit = { state -> runOnUiThread { render(state) } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 96, 48, 48)
+            setPadding(56, 96, 56, 48)
         }
+
         val baked = NickPrefs.isBaked()
-        val intro = TextView(this).apply {
-            text = if (baked) {
-                "Nick Bridge\n\nThis build already knows its server. Just grant access once — nothing to paste."
-            } else {
-                "Nick Bridge\n\nEverything else — the agent, your settings, the keys — is on the server and opens in Chrome. Paste the bridge URL once."
-            }
+        root.addView(
+            TextView(this).apply {
+                text = "Nick Bridge"
+                textSize = 24f
+            },
+        )
+        root.addView(
+            TextView(this).apply {
+                text = if (baked) {
+                    "This build knows its server. Press Connect once — nothing to paste."
+                } else {
+                    "Paste the bridge URL once. Everything else lives on the server."
+                }
+                textSize = 13f
+                setPadding(0, 12, 0, 24)
+            },
+        )
+
+        status = TextView(this).apply {
+            text = "○ offline"
+            textSize = 18f
+            setPadding(0, 16, 0, 6)
         }
-        status = TextView(this).apply { text = "○ offline"; setPadding(0, 24, 0, 8) }
-        // which server this screen is actually talking to — the first thing to
-        // check when someone says "it says offline and my wifi is fine"
+        // which server this screen is talking to, with the token hidden — the
+        // first thing to check when someone says "it says offline and my wifi is fine"
         whereLine = TextView(this).apply {
-            text = "→ " + (NickPrefs.url(this@MainActivity) ?: "no URL saved")
+            text = "→ " + mask(NickPrefs.url(this@MainActivity))
             textSize = 11f
         }
         urlField = EditText(this).apply {
-            hint = "wss://your-host/bridge?token=…"
+            hint = "https://your-host"
             setSingleLine(true)
-            setText(NickPrefs.url(this@MainActivity) ?: "")
+            setText("")
+            visibility = View.GONE
         }
 
-        val bPair = Button(this).apply { text = if (baked) "Reconnect" else "Connect" }
-        val bAccess = Button(this).apply { text = "1. Enable app access" }
-        val bCapture = Button(this).apply { text = "2. Start screen capture (needed only for vision)" }
+        connectButton = Button(this).apply { text = "Connect" }
         val bConsole = Button(this).apply { text = "Open the Nick console" }
-        val bStop = Button(this).apply { text = "Disconnect" }
-
-        bPair.setOnClickListener {
-            val raw = urlField.text.toString().trim()
-            if (raw.isNotEmpty()) {
-                NickLink.pair(this, raw)
-                urlField.setText(NickPrefs.url(this) ?: raw)
-            } else if (NickPrefs.url(this) != null) {
-                NickLink.stop()
-                NickLink.start(this)
-            } else {
-                toast("Paste the bridge URL first")
-            }
-        }
-        bAccess.setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-        bCapture.setOnClickListener {
-            val mpm = getSystemService(MediaProjectionManager::class.java)
-            @Suppress("DEPRECATION")
-            startActivityForResult(mpm.createScreenCaptureIntent(), captureRequest)
-        }
-        bConsole.setOnClickListener {
-            val ws = NickPrefs.url(this) ?: return@setOnClickListener toast("Pair first")
-            val http = ws.replaceFirst("wss://", "https://").replaceFirst("ws://", "http://")
-                .substringBefore("/bridge")
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(http)))
-        }
-        bStop.setOnClickListener {
-            NickLink.stop()
-            startService(Intent(this, ScreenCaptureService::class.java).setAction("STOP"))
-        }
-
+        val bSettings = Button(this).apply { text = "Settings & updates" }
+        val bDisconnect = Button(this).apply { text = "Disconnect" }
         val bChange = Button(this).apply { text = "Change server" }
+
+        connectButton.setOnClickListener {
+            val typed = urlField.text.toString().trim()
+            if (typed.isNotEmpty()) {
+                NickPrefs.setUrl(this, NickPrefs.normalise(typed))
+                urlField.setText("")
+                urlField.visibility = View.GONE
+                whereLine.text = "→ " + mask(NickPrefs.url(this))
+            }
+            if (NickPrefs.url(this) == null) {
+                urlField.visibility = View.VISIBLE
+                toast("Type your server host first")
+                return@setOnClickListener
+            }
+            requestPermissionsThenScreenShare()
+            NickLink.stop()
+            NickLink.start(this)
+        }
+
+        bConsole.setOnClickListener {
+            val ws = NickPrefs.url(this) ?: return@setOnClickListener toast("Set the server first")
+            val http = ws.replaceFirst("wss://", "https://").replaceFirst("ws://", "http://")
+                .substringBefore("/bridge").trimEnd('/')
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(http))) }
+        }
+
+        bSettings.setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
+
+        // the crash that made people stop trusting this app
+        bDisconnect.setOnClickListener {
+            NickLink.stop()
+            ScreenCaptureService.stop(this)
+            render("disconnected")
+        }
+
         bChange.setOnClickListener {
             urlField.visibility = if (urlField.visibility == View.GONE) View.VISIBLE else View.GONE
+            urlField.hint = "https://your-host"
         }
 
-        root.addView(intro)
         root.addView(status)
         root.addView(whereLine)
-        if (baked) root.addView(bChange) else root.addView(urlField)
-        listOf(bPair, bAccess, bCapture, bConsole, bStop).forEach { root.addView(it) }
-        if (baked) {
-            // the field exists but stays out of the way until someone asks
-            urlField.visibility = View.GONE
-            root.addView(urlField)
-        }
+        root.addView(urlField)
+        listOf(connectButton, bConsole, bSettings, bDisconnect, bChange).forEach { root.addView(it) }
         setContentView(root)
 
-        // Accessibility is already running on a paired device — say so instead of
-        // making the user press a button that would do nothing.
-        if (NickAccessibilityService.instance != null) {
-            bAccess.visibility = View.GONE
-        }
-        if (ScreenCaptureService.isRunning()) {
-            bCapture.visibility = View.GONE
+        if (NickAccessibilityService.instance == null) {
+            root.addView(
+                TextView(this).apply {
+                    text = "App access is off. In Settings → Access, tap App access and switch Nick Bridge on — " +
+                        "without it Nick cannot tap anything on the screen."
+                    textSize = 12f
+                    setPadding(0, 32, 0, 0)
+                },
+            )
         }
     }
 
     override fun onStart() {
         super.onStart()
         NickLink.watch(onState)
-        // opening the app is intent enough to connect — and on a baked build
-        // there is nothing for the user to do at all
         if (NickPrefs.url(this) != null) NickLink.start(this)
+        // screen capture re-arms itself when a consent from this run is known
+        if (!ScreenCaptureService.isRunning() && ScreenCaptureService.hasConsent()) {
+            ScreenCaptureService.start(this)
+        }
     }
 
     override fun onStop() {
@@ -148,16 +179,50 @@ class MainActivity : Activity() {
         super.onStop()
     }
 
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == captureRequest && resultCode == RESULT_OK && data != null) {
-            val svc = Intent(this, ScreenCaptureService::class.java).apply {
-                putExtra("code", resultCode)
-                putExtra("data", data)
-            }
-            startForegroundService(svc)
+    private fun requestPermissionsThenScreenShare() {
+        val wanted = mutableListOf<String>()
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            wanted.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (checkSelfPermission(Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            wanted.add(Manifest.permission.CAMERA)
+        }
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            wanted.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (wanted.isEmpty()) askForScreenShare() else permissions.launch(wanted.toTypedArray())
+    }
+
+    private fun askForScreenShare() {
+        if (ScreenCaptureService.isRunning()) return
+        runCatching {
+            val manager = getSystemService(MediaProjectionManager::class.java)
+            screenShare.launch(manager.createScreenCaptureIntent())
         }
     }
 
-    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    private fun render(state: String) {
+        status.text = when {
+            state == "connected" -> "● connected — the agent is live"
+            state == "connecting" -> "connecting…"
+            state == "disconnected" -> "○ disconnected"
+            state == "offline" -> "○ offline"
+            state.startsWith("offline:") -> "○ " + state.removePrefix("offline:").trim()
+            state.startsWith("crashed:") -> "○ the app died: " + state.removePrefix("crashed:").trim()
+            else -> "○ $state"
+        }
+        whereLine.text = "→ " + mask(NickPrefs.url(this))
+        connectButton.text = if (state == "connected") "Reconnect" else "Connect"
+    }
+
+    /** Never print a secret on a screen someone might screenshot. */
+    private fun mask(url: String?): String {
+        val raw = url ?: return "no server saved"
+        val cut = raw.indexOf("token=")
+        return if (cut < 0) raw else raw.take(cut) + "token=…"
+    }
+
+    private fun toast(message: String) {
+        runCatching { Toast.makeText(this, message, Toast.LENGTH_SHORT).show() }
+    }
 }

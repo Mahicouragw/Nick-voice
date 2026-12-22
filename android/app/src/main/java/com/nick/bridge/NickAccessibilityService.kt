@@ -105,7 +105,11 @@ class NickAccessibilityService : AccessibilityService() {
                 Thread.sleep(action.optLong("ms", 300).coerceIn(0, 3000))
                 true to "waited"
             }
-            "screenshot", "look", "spotlight" -> true to "screen captured"
+            // This used to answer "screen captured" without taking anything, which
+            // made the agent believe it had seen a screen it had never seen.
+            "screenshot", "look", "spotlight" ->
+                if (ScreenCaptureService.isRunning()) true to "screen captured"
+                else false to "screen share is off — Nick Bridge → Settings → Access → Screen share → Allow"
             else -> false to "unsupported verb on device: $verb"
         }
     } catch (e: Exception) {

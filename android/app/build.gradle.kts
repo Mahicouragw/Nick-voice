@@ -37,6 +37,8 @@ android {
         versionName = (project.findProperty("versionName") as String?) ?: "0.1.0"
         buildConfigField("String", "DEFAULT_SERVER", "\"$defaultServer\"")
         buildConfigField("String", "DEFAULT_TOKEN", "\"$defaultToken\"")
+        // where "check for updates" looks — the same repo the APK is built from
+        buildConfigField("String", "GITHUB_REPO", "\"Mahicouragw/Nick-voice\"")
     }
 
     signingConfigs {
