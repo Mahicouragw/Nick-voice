@@ -132,9 +132,17 @@ object Updater {
         newest
     }
 
-    /** "Nick Bridge 0.2.4 (build 10)" → 10, falling back to the tag's patch number. */
+    /**
+     * "Nick Bridge 0.2.5 (build 11 · code 13)" → 13.
+     *
+     * The versionCode is what Android compares, and it is the only number that
+     * decides whether an update is real. "build 11" is the CI run number and
+     * means nothing here — comparing against it would silently offer nothing,
+     * which is exactly the sort of quiet failure this project keeps paying for.
+     */
     private fun versionCodeOf(name: String, tag: String): Int =
-        Regex("build\\s*(\\d+)", RegexOption.IGNORE_CASE).find(name)?.groupValues?.get(1)?.toIntOrNull()
+        Regex("code\\s*(\\d+)", RegexOption.IGNORE_CASE).find(name)?.groupValues?.get(1)?.toIntOrNull()
+            ?: Regex("build\\s*(\\d+)", RegexOption.IGNORE_CASE).find(name)?.groupValues?.get(1)?.toIntOrNull()
             ?: Regex("v\\d+\\.\\d+\\.(\\d+)").find(tag)?.groupValues?.get(1)?.toIntOrNull()
             ?: 0
 

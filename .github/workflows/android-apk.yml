@@ -178,6 +178,7 @@ jobs:
         run: |
           set -euo pipefail
           VN="${{ github.event.inputs.version_name || '0.2.0' }}"
+          VC="${{ github.event.inputs.version_code || '2' }}"
           SIGNED="${{ steps.key.outputs.signed }}"
           TAG="nick-bridge-v${VN}-b${{ github.run_number }}"
           APK=$(find android/app/build/outputs/apk -name '*.apk' | head -1)
@@ -209,7 +210,7 @@ jobs:
           PRERELEASE=""
           [ "$SIGNED" = "true" ] || PRERELEASE="--prerelease"
           gh release create "$TAG" "$APK" "$APK.sha256" $PRERELEASE \
-            --title "Nick Bridge $VN (build ${{ github.run_number }})" \
+            --title "Nick Bridge $VN (build ${{ github.run_number }} · code $VC)" \
             --notes "$BODY" \
             --target "${{ github.sha }}"
           echo "### APK published" >> "$GITHUB_STEP_SUMMARY"
