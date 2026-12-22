@@ -673,4 +673,8 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`Nick listening on http://0.0.0.0:${PORT}`);
   console.log(`  model: ${p}`);
   console.log(`  store: ${store.kind}`);
+  // Printed on purpose: the host's log is the one place an owner can always read
+  // it, even if the web UI is stale or the server is owner-locked.
+  console.log(`  bridge token (${bridge.source}): ${bridge.token}`);
+  console.log(`  phone URL: wss://<this-host>/bridge?token=${bridge.token}`);
 });
