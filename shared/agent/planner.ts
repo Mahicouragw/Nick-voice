@@ -34,7 +34,7 @@ export interface PlanContext {
 export interface Plan {
   say: string;
   steps: Action[];
-  source: 'recipe' | 'llm' | 'heuristic' | 'none';
+  source: 'recipe' | 'llm' | 'heuristic' | 'trajectory' | 'none';
   recipeId?: string;
 }
 

@@ -33,10 +33,15 @@ class NickAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         instance = this
+        // Android keeps this service alive and restarts it after a reboot, so it
+        // is the right host for the socket. If this device is already paired we
+        // reconnect on our own — the user never has to open the app.
+        NickLink.start(this)
     }
 
     override fun onDestroy() {
         instance = null
+        NickLink.stop()
         super.onDestroy()
     }
 

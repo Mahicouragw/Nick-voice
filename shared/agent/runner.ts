@@ -63,12 +63,19 @@ export interface RunResult {
   stopped?: string;
   audit: AuditEntry[];
   screen: Screen;
+  /**
+   * The device actions that actually landed, in order. The audit log is written
+   * for a human; this is the machine-readable path, and it is what becomes a
+   * trajectory (and, later, a training example).
+   */
+  applied: Action[];
 }
 
 let confirmSeq = 0;
 
 export class AgentRunner {
   private audit: AuditEntry[] = [];
+  private applied: Action[] = [];
   private confirmsUsed = 0;
   private steps = 0;
   private said: string[] = [];
@@ -136,7 +143,7 @@ export class AgentRunner {
 
     if (!queue.length) {
       this.emit({ type: 'done', text: 'nothing to do', at: Date.now() });
-      return { ok: plan.steps.length === 0, said: this.said, steps: 0, audit: this.audit, screen: this.screen };
+      return { ok: plan.steps.length === 0, said: this.said, steps: 0, audit: this.audit, screen: this.screen, applied: [] };
     }
 
     let failures = 0;
@@ -253,6 +260,9 @@ export class AgentRunner {
   }
 
   private record(action: Action, res: Observation) {
+    if (res.ok && action.verb !== 'spotlight' && action.verb !== 'look' && action.verb !== 'screenshot' && action.verb !== 'wait') {
+      this.applied.push(action);
+    }
     this.audit.push({
       at: Date.now(),
       verb: action.verb,
@@ -276,7 +286,7 @@ export class AgentRunner {
       data: { steps: this.steps, confirms: this.confirmsUsed },
       at: Date.now(),
     });
-    return { ok, said: this.said, steps: this.steps, stopped, audit: this.audit, screen: this.screen };
+    return { ok, said: this.said, steps: this.steps, stopped, audit: this.audit, screen: this.screen, applied: this.applied };
   }
 }
 

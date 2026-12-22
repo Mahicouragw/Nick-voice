@@ -10,6 +10,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { AuditEntry } from '../shared/types.ts';
+import type { Trajectory } from '../shared/agent/trajectory.ts';
 
 export interface RunRow {
   session_id: string;
@@ -38,6 +39,10 @@ export interface Store {
   remember(sessionId: string, text: string): Promise<void>;
   memories(sessionId: string): Promise<string[]>;
   logPublish(row: PublishedRow): Promise<void>;
+  /** saved paths that worked — nick_recipes, one row per (route, goal) */
+  recipes(): Promise<Trajectory[]>;
+  saveRecipe(t: Trajectory): Promise<void>;
+  bumpRecipe(id: string, ok: boolean): Promise<void>;
 }
 
 const DATA = path.resolve('.data');
@@ -51,7 +56,7 @@ class JsonStore implements Store {
     try {
       return JSON.parse(await readFile(this.file, 'utf8'));
     } catch {
-      return { runs: [], actions: [], memories: {}, published: [] };
+      return { runs: [], actions: [], memories: {}, published: [], recipes: [] };
     }
   }
   private async write(db: any) {
@@ -80,6 +85,36 @@ class JsonStore implements Store {
     const db = await this.read();
     return db.memories[sessionId] ?? this.seedMemories(sessionId);
   }
+
+  async recipes(): Promise<Trajectory[]> {
+    const db = await this.read();
+    return ((db.recipes ?? []) as Trajectory[]).sort((a, b) => b.successes - a.successes);
+  }
+
+  async saveRecipe(t: Trajectory) {
+    const db = await this.read();
+    db.recipes ??= [];
+    const i = db.recipes.findIndex((r: Trajectory) => r.id === t.id);
+    if (i >= 0) {
+      // keep the score, refresh the path
+      db.recipes[i] = { ...db.recipes[i], ...t, successes: db.recipes[i].successes, failures: db.recipes[i].failures };
+    } else {
+      db.recipes.push(t);
+    }
+    db.recipes = db.recipes.slice(-400);
+    await this.write(db);
+  }
+
+  async bumpRecipe(id: string, ok: boolean) {
+    const db = await this.read();
+    const row = (db.recipes ?? []).find((r: Trajectory) => r.id === id);
+    if (!row) return;
+    if (ok) row.successes++;
+    else row.failures++;
+    row.updatedAt = new Date().toISOString();
+    await this.write(db);
+  }
+
   async logPublish(row: PublishedRow) {
     const db = await this.read();
     db.published.push(row);
@@ -120,6 +155,80 @@ class SupabaseStore implements Store {
     if (!res.ok) throw new Error(`${table} ${res.status} ${(await res.text()).slice(0, 200)}`);
   }
 
+  async recipes(): Promise<Trajectory[]> {
+    try {
+      const rows = await this.get('nick_recipes?select=id,title,app,screen_sig,steps,successes,failures,updated_at');
+      return (rows ?? []).map((r: any) => {
+        const packed = r.steps ?? {};
+        return {
+          id: r.id,
+          goal: r.title ?? packed.goal ?? '',
+          route: packed.route ?? r.screen_sig ?? '',
+          digest: packed.digest ?? '',
+          steps: packed.steps ?? [],
+          successes: r.successes ?? 0,
+          failures: r.failures ?? 0,
+          updatedAt: r.updated_at ?? new Date().toISOString(),
+        } as Trajectory;
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  async saveRecipe(t: Trajectory) {
+    await this.post(
+      'nick_recipes',
+      {
+        id: t.id,
+        title: t.goal,
+        app: t.route.split('.')[0] ?? null,
+        screen_sig: t.route,
+        steps: { version: 1, goal: t.goal, route: t.route, digest: t.digest, steps: t.steps },
+        updated_at: new Date().toISOString(),
+      },
+      'resolution=merge-duplicates,return=minimal',
+    );
+  }
+
+  async bumpRecipe(id: string, ok: boolean) {
+    try {
+      const rows = await this.get(`nick_recipes?select=successes,failures&id=eq.${encodeURIComponent(id)}`);
+      const row = rows?.[0];
+      if (!row) return;
+      await this.patch(
+        `nick_recipes?id=eq.${encodeURIComponent(id)}`,
+        ok ? { successes: row.successes + 1 } : { failures: row.failures + 1 },
+      );
+    } catch {
+      /* persistence must never break a run */
+    }
+  }
+
+  private async get(pathAndQuery: string): Promise<any[] | null> {
+    const res = await fetch(`${this.url}/rest/v1/${pathAndQuery}`, {
+      headers: { apikey: this.key, authorization: `Bearer ${this.key}` },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) throw new Error(`${pathAndQuery} ${res.status}`);
+    return (await res.json()) as any[];
+  }
+
+  private async patch(pathAndQuery: string, body: unknown) {
+    const res = await fetch(`${this.url}/rest/v1/${pathAndQuery}`, {
+      method: 'PATCH',
+      headers: {
+        apikey: this.key,
+        authorization: `Bearer ${this.key}`,
+        'content-type': 'application/json',
+        prefer: 'return=minimal',
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) throw new Error(`${pathAndQuery} ${res.status}`);
+  }
+
   async logRun(row: RunRow) {
     await this.ensureSession(row.session_id);
     await this.post('nick_runs', row);
@@ -145,6 +254,7 @@ class SupabaseStore implements Store {
     const rows = (await res.json()) as { text: string }[];
     return rows.map((r) => r.text).reverse();
   }
+
   async logPublish(row: PublishedRow) {
     await this.ensureSession(row.session_id);
     await this.post('nick_publishes', row);

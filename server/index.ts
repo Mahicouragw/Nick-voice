@@ -18,12 +18,14 @@ import { AgentRunner, type ActionSpeed, type AgentMode } from '../shared/agent/r
 import { HybridPlanner, LlmPlanner, OfflinePlanner } from '../shared/agent/planner.ts';
 import { DEFAULT_SAFETY } from '../shared/agent/safety.ts';
 import { RECIPES } from '../shared/agent/recipes.ts';
+import { CachedPlanner, trajectoryFrom, type Trajectory } from '../shared/agent/trajectory.ts';
 import { APPS } from '../shared/appmap.ts';
 import { screenDigest } from '../shared/text.ts';
 import { chatWith, describeImage, detectProvider } from './llm.ts';
 import { PROVIDERS, clearKey, loadKeys, mask, mergeEnv, saveKey, testKey } from './keys.ts';
 import { runTool } from './tools.ts';
 import { makeStore, type PublishedRow } from './store.ts';
+import { sftExamples, stats, toJsonl, toPlain } from './training.ts';
 import { createBridgeHub, type BridgeDevice } from './bridge.ts';
 import type { AgentEvent, MediaFile } from '../shared/types.ts';
 
@@ -246,7 +248,21 @@ app.post('/api/run', async (req, res) => {
   const model = provider
     ? new LlmPlanner((messages, opts) => chatWith(provider, messages, opts), provider.label)
     : undefined;
-  const planner = new HybridPlanner(new OfflinePlanner(), model);
+  const inner = new HybridPlanner(new OfflinePlanner(), model);
+
+  /**
+   * Replay before you reason. A goal we have already achieved from this exact
+   * route, whose first target is still on screen, costs nothing — no model call,
+   * no quota, and it works offline. If any replayed step fails, the path is
+   * retired so next time we plan properly.
+   */
+  const known = await store.recipes().catch(() => [] as Trajectory[]);
+  const cached = new CachedPlanner(inner, {
+    all: () => known,
+    get: (id) => known.find((t) => t.id === id),
+  });
+  const planner = cached;
+  const startScreen = s.device.observe();
 
   write({
     type: 'meta',
@@ -328,6 +344,16 @@ app.post('/api/run', async (req, res) => {
     })
     .catch(() => {});
   await store.logActions(s.id, result.audit).catch(() => {});
+
+  // ---- trajectories: credit what was replayed, learn what was new ----------
+  const replayed = cached.replayed;
+  if (replayed) {
+    await store.bumpRecipe(replayed.id, result.ok).catch(() => {});
+  } else if (provider && result.ok && result.applied?.length && s.settings.mode === 'do') {
+    // only worth caching what cost us a model call; a recipe is already free
+    const learned = trajectoryFrom(goal, startScreen, result.applied);
+    if (learned) await store.saveRecipe(learned).catch(() => {});
+  }
   for (const m of s.memory.slice(-5)) await store.remember(s.id, m).catch(() => {});
 
   write({
@@ -377,6 +403,31 @@ app.post('/api/stop', (req, res) => {
 });
 
 /* ------------------------------------------------------------------- vision */
+
+/* -------------------------------------------------------------- trajectories */
+
+/**
+ * The learned paths, and the honest answer to "can we train our own model".
+ * `stats` exists so the app can say "not yet, keep using it" instead of
+ * pretending 12 examples are a dataset.
+ */
+app.get('/api/trajectories', async (_req, res) => {
+  const rows = await store.recipes().catch(() => []);
+  res.json({ count: rows.length, rows, stats: stats(rows) });
+});
+
+app.get('/api/training/export', async (req, res) => {
+  const rows = await store.recipes().catch(() => []);
+  const format = String(req.query.format ?? 'jsonl');
+  const examples = sftExamples(rows);
+  if (!examples.length) {
+    return res.status(409).json({ error: 'nothing learned yet — a trajectory is saved after a model-driven run succeeds' });
+  }
+  const body = format === 'plain' ? toPlain(examples) : toJsonl(examples);
+  res.setHeader('content-type', 'application/x-ndjson; charset=utf-8');
+  res.setHeader('content-disposition', `attachment; filename="nick-sft-${format}.jsonl"`);
+  res.send(body);
+});
 
 /* ----------------------------------------------------------------- storage */
 

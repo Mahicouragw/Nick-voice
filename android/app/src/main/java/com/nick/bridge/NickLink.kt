@@ -1,0 +1,63 @@
+package com.nick.bridge
+
+import android.content.Context
+
+/**
+ * The connection, owned by the process rather than by a screen.
+ *
+ * Why this exists: the old app created its WebSocket inside MainActivity, so
+ * closing the app killed the link and "always listening" was a lie. Android
+ * keeps an *enabled accessibility service* alive and restarts it after a reboot,
+ * so that service is the natural host — no boot receiver, no foreground-service
+ * type games, nothing for the user to remember.
+ *
+ * The state callback is additive: whatever UI is on screen subscribes and
+ * updates; if nothing is, the connection doesn't care.
+ */
+object NickLink {
+    @Volatile private var client: NickClient? = null
+    @Volatile private var state: String = "offline"
+
+    private val listeners = mutableSetOf<(String) -> Unit>()
+
+    fun isConnected(): Boolean = state == "connected"
+
+    fun current(): String = state
+
+    fun watch(fn: (String) -> Unit) {
+        listeners.add(fn)
+        fn(state)
+    }
+
+    fun unwatch(fn: (String) -> Unit) {
+        listeners.remove(fn)
+    }
+
+    private fun set(next: String) {
+        state = next
+        listeners.toList().forEach { runCatching { it(next) } }
+    }
+
+    /** Connect (or reconnect) using the URL saved on this device. */
+    fun start(ctx: Context): Boolean {
+        val url = NickPrefs.url(ctx) ?: return false
+        if (client != null) return true
+        val c = NickClient(url) { s -> set(s) }
+        client = c
+        c.connect()
+        return true
+    }
+
+    fun stop() {
+        client?.disconnect()
+        client = null
+        set("offline")
+    }
+
+    /** For the pairing screen: save then connect in one step. */
+    fun pair(ctx: Context, rawUrl: String) {
+        NickPrefs.setUrl(ctx, NickPrefs.normalise(rawUrl))
+        stop()
+        start(ctx)
+    }
+}

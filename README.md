@@ -35,7 +35,16 @@ can interrupt mid-task with *"stop"* or add *"make the caption shorter"*.
 result, and the screen it saw. *Show what Nick sees* reveals the exact node list
 the agent is reading.
 
-**4. It stays live.** This is the part that makes it feel like Skydive rather than a
+**4. It gets better the more you use it.** A model-driven run that *works* is saved
+as a path (goal + the screen it started from + the actions). Next time the same
+request comes from the same screen, Nick replays it: **no model call, no quota,
+works offline**. Two failures retire a path, so a stale one can't keep failing
+quietly. Settings → **Learning** shows what it knows and exports it as a
+fine-tuning set — that is the honest route to your own model, and
+[`docs/FINE-TUNE.md`](docs/FINE-TUNE.md) has the real numbers (a 3B model on your
+own screens, not a trillion-parameter fantasy).
+
+**5. It stays live.** This is the part that makes it feel like Skydive rather than a
 form. A session keeps its screen *and* its conversation, so after the first
 command you just keep talking:
 
@@ -197,7 +206,7 @@ src/               the console: live phone, voice, camera, approvals
 android/           Kotlin bridge: accessibility service + MediaProjection
 supabase/          schema for runs, audit trail, memory, publishes
 docs/              ARCHITECTURE · SETUP · ROADMAP
-tests/             29 tests driving the real loop
+tests/             35 tests driving the real loop
 ```
 
 ## Honest status

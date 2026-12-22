@@ -39,6 +39,18 @@
                 android:resource="@xml/nick_accessibility" />
         </service>
 
+        <!-- One tap in the shade: connect or disconnect, no app to open. -->
+        <service
+            android:name=".NickTile"
+            android:exported="true"
+            android:label="Nick"
+            android:icon="@android:drawable/ic_menu_compass"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
         <!-- The eyes: MediaProjection frames for the vision fallback. -->
         <service
             android:name=".ScreenCaptureService"
