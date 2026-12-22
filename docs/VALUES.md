@@ -14,6 +14,61 @@ One page, all of it. Values are grouped by "you need this" → "you don't".
 
 Nick runs with **none of them** — recipes work offline. Each one you add turns on one more thing.
 
+
+---
+
+## Two things that were genuinely too hard, now fixed
+
+### "Do I really have to paste a URL into the app?"
+
+No. Two ways to avoid it:
+
+**Way 1 — bake it into the APK (nothing to paste, ever).** Run the workflow with
+two extra boxes filled in:
+
+- `server_url` = `https://nick-xxxx.onrender.com`
+- `bridge_token` = your `NICK_BRIDGE_TOKEN` (any long random string; set it on the
+  server first)
+
+That build installs **already paired** — open it, grant app access, done. The
+pairing field still exists behind "Change server" for anyone who wants it.
+
+**Way 2 — a stable URL.** With `NICK_BRIDGE_TOKEN` set, the device URL no longer
+contains a session id: `wss://host/bridge?token=…`. It does not change when you
+refresh or reopen the browser, so you copy it once.
+
+Why it used to change every time: the URL carried `?session=<id>`, and a new
+browser meant a new id. Now a token-authenticated phone **claims whichever session
+is live**, so the URL is a constant.
+
+### "I said open YouTube, Nick said it opened it, but nothing opened in front of me"
+
+You were driving **the simulator** — the little phone drawn on the page. That is
+the demo, and it is what makes the app work before a phone is connected.
+
+The app now says so out loud, in a yellow banner, and — crucially — **the moment a
+phone connects, the session switches to it automatically**. The banner turns green
+and names the device. Verified:
+
+```
+before  device: sim    | bridge connected: 0
+after   device: bridge | label: Pixel 8 (test) | connected: 1
+phone received: open_app        ← the real action, on the real phone
+```
+
+### "If users have to add API keys, how will users use it?"
+
+They don't. **You add one key; everyone uses it.** That is what a hosted app is.
+
+| | |
+|---|---|
+| Set once, on the server | `GEMINI_API_KEY` (Render dashboard or Settings → Connect a model) |
+| Every visitor after that | talks to Nick immediately — no key, no signup, no install |
+| Protect your key | `NICK_OWNER_TOKEN` — only that token can change keys or point the database elsewhere |
+| Protect your quota | `NICK_DAILY_MODEL_RUNS` (default 200/session/day). Past the cap Nick falls back to recipes, which cost nothing |
+
+Users never see the key form unless they are you.
+
 ---
 
 ## 1. The server URL (and the bridge URL your phone pairs to)

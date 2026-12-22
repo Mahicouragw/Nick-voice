@@ -13,8 +13,29 @@ object NickPrefs {
     private const val FILE = "nick"
     private const val KEY_URL = "bridge_url"
 
+    /**
+     * What this device should connect to.
+     *
+     * A build can carry the server in its own config (`-PserverUrl=…`), which is
+     * the pairing-free case: install, open, it is already connected. Anything
+     * typed here overrides it, so one APK can still be pointed elsewhere.
+     */
     fun url(ctx: Context): String? =
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString(KEY_URL, null)?.takeIf { it.isNotBlank() }
+            ?: BuildConfig.DEFAULT_SERVER.takeIf { it.isNotBlank() }
+
+    /** The owner token baked in at build time, if any — never typed by a user. */
+    fun token(): String? = BuildConfig.DEFAULT_TOKEN.takeIf { it.isNotBlank() }
+
+    fun isBaked(): Boolean = BuildConfig.DEFAULT_SERVER.isNotBlank()
+
+    /** Add the owner token if the URL does not already carry one. */
+    fun withToken(url: String): String {
+        val t = token() ?: return url
+        if (url.contains("token=")) return url
+        val sep = if (url.contains("?")) "&" else "?"
+        return url + sep + "token=" + t
+    }
 
     fun setUrl(ctx: Context, url: String) {
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(KEY_URL, url.trim()).apply()

@@ -49,17 +49,22 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 96, 48, 48)
         }
+        val baked = NickPrefs.isBaked()
         val intro = TextView(this).apply {
-            text = "Nick Bridge\n\nEverything else — the agent, your settings, the keys — is on the server and opens in Chrome. Paste the bridge URL once."
+            text = if (baked) {
+                "Nick Bridge\n\nThis build already knows its server. Just grant access once — nothing to paste."
+            } else {
+                "Nick Bridge\n\nEverything else — the agent, your settings, the keys — is on the server and opens in Chrome. Paste the bridge URL once."
+            }
         }
         status = TextView(this).apply { text = "○ offline"; setPadding(0, 24, 0, 24) }
         urlField = EditText(this).apply {
-            hint = "wss://your-host/bridge?session=…"
+            hint = "wss://your-host/bridge?token=…"
             setSingleLine(true)
             setText(NickPrefs.url(this@MainActivity) ?: "")
         }
 
-        val bPair = Button(this).apply { text = "Connect" }
+        val bPair = Button(this).apply { text = if (baked) "Reconnect" else "Connect" }
         val bAccess = Button(this).apply { text = "1. Enable app access" }
         val bCapture = Button(this).apply { text = "2. Start screen capture (needed only for vision)" }
         val bConsole = Button(this).apply { text = "Open the Nick console" }
@@ -67,9 +72,15 @@ class MainActivity : Activity() {
 
         bPair.setOnClickListener {
             val raw = urlField.text.toString().trim()
-            if (raw.isEmpty()) return@setOnClickListener toast("Paste the bridge URL first")
-            NickLink.pair(this, raw)
-            urlField.setText(NickPrefs.url(this) ?: raw)
+            if (raw.isNotEmpty()) {
+                NickLink.pair(this, raw)
+                urlField.setText(NickPrefs.url(this) ?: raw)
+            } else if (NickPrefs.url(this) != null) {
+                NickLink.stop()
+                NickLink.start(this)
+            } else {
+                toast("Paste the bridge URL first")
+            }
         }
         bAccess.setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         bCapture.setOnClickListener {
@@ -88,7 +99,20 @@ class MainActivity : Activity() {
             startService(Intent(this, ScreenCaptureService::class.java).setAction("STOP"))
         }
 
-        listOf(intro, status, urlField, bPair, bAccess, bCapture, bConsole, bStop).forEach { root.addView(it) }
+        val bChange = Button(this).apply { text = "Change server" }
+        bChange.setOnClickListener {
+            urlField.visibility = if (urlField.visibility == View.GONE) View.VISIBLE else View.GONE
+        }
+
+        root.addView(intro)
+        root.addView(status)
+        if (baked) root.addView(bChange) else root.addView(urlField)
+        listOf(bPair, bAccess, bCapture, bConsole, bStop).forEach { root.addView(it) }
+        if (baked) {
+            // the field exists but stays out of the way until someone asks
+            urlField.visibility = View.GONE
+            root.addView(urlField)
+        }
         setContentView(root)
 
         // Accessibility is already running on a paired device — say so instead of
@@ -104,7 +128,8 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         NickLink.watch(onState)
-        // opening the pairing screen is intent enough to try once
+        // opening the app is intent enough to connect — and on a baked build
+        // there is nothing for the user to do at all
         if (NickPrefs.url(this) != null) NickLink.start(this)
     }
 

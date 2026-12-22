@@ -392,3 +392,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 /* -------------------------------------------------------------- learning tab */
 .row-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 4px; }
 .linkbtn { text-decoration: none; display: inline-flex; align-items: center; font-size: 12.5px; }
+
+/* device truth: which phone your commands actually reach */
+.banner.warn { background: rgba(255, 196, 87, 0.09); border: 1px solid rgba(255, 196, 87, 0.3); color: #ffdd9e; }
+.banner.ok   { background: rgba(124, 247, 212, 0.08); border: 1px solid rgba(124, 247, 212, 0.3); color: var(--mint); }
