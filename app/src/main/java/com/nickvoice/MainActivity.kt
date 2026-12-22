@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.net.Uri
+import android.media.session.MediaSession
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -23,6 +25,9 @@ import com.nickvoice.accessibility.NickAccessibilityService
 import com.nickvoice.accessibility.AccessibilityActionExecutor
 import com.nickvoice.agent.*
 import com.nickvoice.media.MediaControl
+import com.nickvoice.media.MediaChoice
+import com.nickvoice.media.MediaOutcome
+import com.nickvoice.media.MediaSelection
 import com.nickvoice.media.MediaNotificationListener
 import com.nickvoice.update.*
 import kotlinx.coroutines.*
@@ -34,6 +39,8 @@ class MainActivity : ComponentActivity() {
     private var command by mutableStateOf("")
     private var language by mutableStateOf("en-IN")
     private var audit by mutableStateOf(listOf<String>())
+    private var pendingMedia by mutableStateOf<MediaRequest?>(null)
+    private var mediaChoices by mutableStateOf<List<MediaChoice>>(emptyList())
     private var task: Job? = null
     private var updateJob: Job? = null
     private var updateState by mutableStateOf<UpdateState>(UpdateState.Idle)
@@ -50,6 +57,7 @@ class MainActivity : ComponentActivity() {
             command = recognized
             val text = CommandRouter.wakeCommand(recognized, pushToTalk = true)
             if (text != null && text.lowercase(Locale.ROOT) in setOf("stop", "sleep", "stop listening")) stopTask()
+            else if (text != null && pendingMedia != null) chooseSpokenMedia(text)
             else if (text != null) runCommand(text)
         }, { message = it })
         lifecycleScope.launch(Dispatchers.IO) {
@@ -70,6 +78,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() { speech.stop(); super.onStop() }
     override fun onDestroy() { stopTask(); updateJob?.cancel(); speech.close(); super.onDestroy() }
     private fun stopTask() {
+        pendingMedia = null; mediaChoices = emptyList()
         task?.cancel(); task = null; speech.stop(); message = "Stopped; an action already sent may have completed."
     }
     private fun record(value: String) { audit = (audit + value).takeLast(20) }
@@ -89,18 +98,36 @@ class MainActivity : ComponentActivity() {
         }
         return apps.distinctBy { it.packageName }
     }
-    private fun runCommand(input: String = command) {
+    private fun chooseSpokenMedia(text: String) {
+        val choice = MediaSelection.spokenIndex(text, mediaChoices.map { it.label })
+        if (choice == null) { message = "Please say the app name or its number, or say stop."; return }
+        chooseMedia(choice)
+    }
+    private fun chooseMedia(index: Int) {
+        if (task?.isActive == true) { message = "Please wait for the current action to finish."; return }
+        val request = pendingMedia ?: return
+        val selected = mediaChoices.getOrNull(index) ?: return
+        pendingMedia = null
+        mediaChoices = emptyList()
+        runCommand("media selection", request, selected.token)
+    }
+    private fun runCommand(input: String = command, chosenMedia: MediaRequest? = null, selected: MediaSession.Token? = null) {
         if (task?.isActive == true) { message = "Stop the current task first."; return }
+        if (chosenMedia == null) { pendingMedia = null; mediaChoices = emptyList() }
         task = lifecycleScope.launch {
-            val media = CommandRouter.media(input)
+            val media = chosenMedia ?: CommandRouter.media(input)
+            val search = if (media == null) CommandRouter.search(input) else null
             val steps = mutableListOf<ToolCall>()
             val allowed = mutableSetOf<String>()
             var description = "Sending media command"
             if (media != null) {
                 steps.add(ToolCall.Media(media))
+            } else if (search != null) {
+                steps.add(ToolCall.Search(search))
+                description = "Opening search in your browser"
             } else {
                 val request = CommandRouter.parse(input)
-                if (request == null) { message = "Try: pause, next song, or open Instagram and go to profile."; return@launch }
+                if (request == null) { message = "Try: search for recipes, pause, or open Instagram and go to profile."; return@launch }
                 val app = when (val match = CommandRouter.match(request.appName, installedApps())) {
                     is AppMatch.Found -> match.app
                     is AppMatch.Ambiguous -> { message = "Which app? " + match.choices.joinToString { it.label }; speech.speak(message, Locale.forLanguageTag(language)); return@launch }
@@ -127,7 +154,23 @@ class MainActivity : ComponentActivity() {
                 SafePolicy(allowed),
                 object : ConsentGate { override suspend fun confirm(step: ToolCall) = false },
                 object : ToolExecutor { override suspend fun execute(step: ToolCall): ToolResult {
-                    if (step is ToolCall.Media) return MediaControl(applicationContext).execute(step.request)
+                    if (step is ToolCall.Media) return when (val outcome = MediaControl(applicationContext).execute(step.request, selected)) {
+                        is MediaOutcome.Done -> outcome.result
+                        is MediaOutcome.Choose -> {
+                            pendingMedia = step.request
+                            mediaChoices = outcome.choices
+                            ToolResult.NeedsUser("Multiple media sessions. Choose an app below, or use push to talk and say its number.")
+                        }
+                    }
+                    if (step is ToolCall.Search) {
+                        val url = Uri.Builder().scheme("https")
+                            .authority(if (step.request.site == SearchSite.YOUTUBE) "www.youtube.com" else "www.google.com")
+                            .appendPath(if (step.request.site == SearchSite.YOUTUBE) "results" else "search")
+                            .appendQueryParameter(if (step.request.site == SearchSite.YOUTUBE) "search_query" else "q", step.request.query).build()
+                        return try { startActivity(Intent(Intent.ACTION_VIEW, url)); ToolResult.Accepted("Search opened; review results in your browser.") }
+                        catch (_: android.content.ActivityNotFoundException) { ToolResult.NeedsUser("No browser is available.") }
+                        catch (_: SecurityException) { ToolResult.Failed("The browser could not be opened.") }
+                    }
                     if (step is ToolCall.OpenApp) {
                         val intent = packageManager.getLaunchIntentForPackage(step.packageName) ?: return ToolResult.NeedsUser("App is unavailable.")
                         return try { startActivity(intent); ToolResult.Accepted("Launch requested.") }
@@ -220,7 +263,15 @@ class MainActivity : ComponentActivity() {
                     FilterChip(selected = language == tag, onClick = { language = tag }, label = { Text(label) })
                 }
             }
-            Text("Tenglish recognition depends on your speech provider; correct the text if needed.")
+            Text("Tenglish recognition depends on your speech provider; correct the text if needed. Web searches send your query to the chosen website and browser.")
+            if (pendingMedia != null) {
+                Text("Choose a media app, or tap Push to talk and say its number:")
+                mediaChoices.forEachIndexed { index, choice ->
+                    OutlinedButton(onClick = { chooseMedia(index) }) {
+                        Text("${index + 1}. ${choice.label} (${if (choice.playing) "playing" else "paused"})")
+                    }
+                }
+            }
             Button(onClick = { microphone.launch(Manifest.permission.RECORD_AUDIO) }) { Text("Push to talk / interrupt speech") }
             OutlinedTextField(value = command, onValueChange = { command = it }, label = { Text("Command") }, modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

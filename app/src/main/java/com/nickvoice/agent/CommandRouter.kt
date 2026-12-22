@@ -6,6 +6,8 @@ data class AppChoice(val label: String, val packageName: String)
 data class OpenRequest(val appName: String, val profile: Boolean)
 enum class MediaAction { PLAY, PAUSE, TOGGLE, NEXT, PREVIOUS, SEEK_FORWARD, SEEK_BACKWARD }
 data class MediaRequest(val action: MediaAction, val seconds: Int = 0)
+enum class SearchSite { WEB, YOUTUBE }
+data class SearchRequest(val query: String, val site: SearchSite)
 sealed interface AppMatch {
     data class Found(val app: AppChoice) : AppMatch
     data class Ambiguous(val choices: List<AppChoice>) : AppMatch
@@ -39,6 +41,18 @@ object CommandRouter {
             return MediaRequest(if (seek.groupValues[1] in setOf("forward", "ముందుకు", "munduku")) MediaAction.SEEK_FORWARD else MediaAction.SEEK_BACKWARD, seconds)
         }
         return null
+    }
+    fun search(text: String): SearchRequest? {
+        val input = text.trim().trimEnd('.', '!', '?')
+        val youtube = Regex("^(?:search youtube for|youtube lo search chey)\\s+(.+)$", RegexOption.IGNORE_CASE).matchEntire(input)
+        if (input.equals("search for", true) || input.equals("search chey", true) || input.equals("search youtube for", true)) return null
+        val general = Regex("^(?:search for|search chey|search|వెతుకు)\\s+(.+)$", RegexOption.IGNORE_CASE).matchEntire(input)
+        val raw = youtube?.groupValues?.get(1) ?: general?.groupValues?.get(1) ?: return null
+        val suffix = Regex("\\s+(?:on|in) youtube$", RegexOption.IGNORE_CASE)
+        val onYoutube = youtube != null || suffix.containsMatchIn(raw)
+        val query = raw.replace(suffix, "").trim()
+        if (query.isBlank() || query.length > 200 || query.any { it.isISOControl() }) return null
+        return SearchRequest(query, if (onYoutube) SearchSite.YOUTUBE else SearchSite.WEB)
     }
     fun wakeCommand(text: String, pushToTalk: Boolean): String? {
         val input = text.trim()
@@ -88,10 +102,11 @@ class SafePolicy(private val allowedPackages: Set<String>) : Policy {
         if (plan.steps.any { when (it) {
                 is ToolCall.OpenApp -> it.packageName !in allowedPackages
                 is ToolCall.OpenProfile -> it.packageName !in allowedPackages
+                is ToolCall.Search -> it.request.query.isBlank() || it.request.query.length > 200 || it.request.query.any { c -> c.isISOControl() }
                 is ToolCall.Media -> if (it.request.action in setOf(MediaAction.SEEK_FORWARD, MediaAction.SEEK_BACKWARD)) it.request.seconds !in 1..600 else it.request.seconds != 0
                 else -> true
             } }) return "Action is not permitted."
         return null
     }
-    override fun requiresConfirmation(step: ToolCall) = step !is ToolCall.OpenApp && step !is ToolCall.OpenProfile && step !is ToolCall.Media
+    override fun requiresConfirmation(step: ToolCall) = step !is ToolCall.OpenApp && step !is ToolCall.OpenProfile && step !is ToolCall.Media && step !is ToolCall.Search
 }

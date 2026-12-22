@@ -10,6 +10,7 @@ import kotlinx.coroutines.sync.withLock
 // reject unknown keys, invalid lengths, unsupported actions and more than MAX_STEPS before execution.
 sealed interface ToolCall {
     data class Media(val request: MediaRequest) : ToolCall
+    data class Search(val request: SearchRequest) : ToolCall
     data class OpenApp(val packageName: String) : ToolCall
     data class OpenProfile(val packageName: String) : ToolCall
     data class Click(val packageName: String, val viewId: String) : ToolCall
