@@ -135,7 +135,7 @@ jobs:
           set -euo pipefail
           BT=$(ls -d "$HOME"/.gradle/android-sdk*/build-tools/* 2>/dev/null | sort -V | tail -1 || true)
           APKSIGNER="${BT:+$BT/apksigner}"
-          APK=$(ls app/build/outputs/apk/release/*.apk app/build/outputs/apk/debug/*.apk 2>/dev/null | head -1)
+          APK=$(find app/build/outputs/apk -name '*.apk' | head -1)
           echo "artifact: $APK"
           if [ -n "${APKSIGNER:-}" ] && [ -x "$APKSIGNER" ]; then
             "$APKSIGNER" verify --print-certs "$APK" | head -8
@@ -153,8 +153,8 @@ jobs:
           set -euo pipefail
           VN="${{ github.event.inputs.version_name || '0.2.0' }}"
           SIGNED="${{ steps.key.outputs.signed }}"
-          TAG="apk-v${VN}-b${{ github.run_number }}"
-          APK=$(ls android/app/build/outputs/apk/release/*.apk android/app/build/outputs/apk/debug/*.apk 2>/dev/null | head -1)
+          TAG="nick-bridge-v${VN}-b${{ github.run_number }}"
+          APK=$(find android/app/build/outputs/apk -name '*.apk' | head -1)
           [ -n "$APK" ] || { echo "::error title=No APK produced::look at the assemble step"; exit 1; }
           SHA=$(cd "$(dirname "$APK")" && sha256sum "$(basename "$APK")" > "$(basename "$APK").sha256" && cat "$(basename "$APK").sha256")
           if [ "$SIGNED" = "true" ]; then
