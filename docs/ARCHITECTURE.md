@@ -29,6 +29,30 @@ show you the run as it happens instead of after the damage.
 
 ---
 
+## 1b. Replay before you reason
+
+```
+goal → cache lookup (route + normalised goal)
+         hit  → is the *next* action still possible? → replay (no model call)
+         miss → recipes → model → act
+   success → save the applied path            two failures → retire it
+```
+
+Learned paths sit in `nick_recipes`, keyed by the route they started from and a
+normalised goal, stored as real `Action` objects rather than prose so a replay
+cannot drift into a different gesture. The check is deliberately shallow — only
+the immediate next action is verified, because step two cannot be judged until
+step one lands; if a replayed step fails, the path is retired instead of guessed
+at. Every replayed action still passes the safety gate.
+
+Cost shape: the first time a goal needs a model, every later time it costs zero
+quota and works offline. That is the compounding that makes a small model viable.
+
+The same rows are the training set. `GET /api/training/export` emits chat-format
+JSONL (screen digest + goal → action JSON) for a planner LoRA — see
+`docs/FINE-TUNE.md` for why a 3B model on your own screens beats a much larger
+general one at this job, and why "teach it all the data" is the wrong frame.
+
 ## 2. Two channels per screen: structure and vision
 
 A phone screen is described twice:

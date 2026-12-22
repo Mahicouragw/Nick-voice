@@ -15,6 +15,8 @@ import { screenDigest, describeAction } from '../shared/text.ts';
 import { htmlToText } from '../server/tools.ts';
 import { resolveApp, APPS } from '../shared/appmap.ts';
 import type { AgentEvent } from '../shared/types.ts';
+import { CachedPlanner, distill, normalizeGoal, trajectoryFrom, trajectoryId } from '../shared/agent/trajectory.ts';
+import { sftExamples, stats, toJsonl, toPlain } from '../server/training.ts';
 
 function harness(approveResult = true) {
   const device = new SimDevice(initialState());
@@ -393,4 +395,161 @@ test('browse: html becomes readable text and links', () => {
   assert.ok(out.body.some((l) => l.includes('Some bold text')));
   assert.ok(!out.body.some((l) => l.includes('evil()')), 'script text must be stripped');
   assert.equal(out.links[0].url, 'https://example.com/a');
+});
+
+/* -------------------------------------------------------------- trajectories */
+
+/** A planner that must not be reached — proves the cache answered instead. */
+class ExplodingPlanner {
+  name = 'should-not-run';
+  canRepair = false;
+  calls = 0;
+  async plan() {
+    this.calls++;
+    throw new Error('the model was asked, but the cache should have answered');
+  }
+  async repair() {
+    return null;
+  }
+}
+
+/** Deterministic stand-in for a model: one scripted path, no network. */
+class ScriptedPlanner {
+  name = 'scripted';
+  canRepair = false;
+  calls = 0;
+  constructor(private steps: import('../shared/types.ts').Action[]) {}
+  async plan() {
+    this.calls++;
+    return { say: 'scripted', steps: this.steps, source: 'llm' as const };
+  }
+  async repair() {
+    return null;
+  }
+}
+
+const cacheOf = (rows: import('../shared/agent/trajectory.ts').Trajectory[]) => {
+  const all = [...rows];
+  return { all: () => all, get: (id: string) => all.find((t) => t.id === id) };
+};
+
+test('trajectory: goals normalise so "Go home!" and "go home" are one key', () => {
+  assert.equal(normalizeGoal('Go Home!'), 'go home');
+  assert.equal(normalizeGoal('  Nick, can you open YouTube please?  '), 'open youtube');
+  assert.equal(trajectoryId('home', 'Go Home!'), trajectoryId('home', 'go home'));
+});
+
+test('trajectory: distill keeps device work and throws away runtime chatter', () => {
+  const kept = distill([
+    { verb: 'look' },
+    { verb: 'tap', target: { label: 'Upload a video' } },
+    { verb: 'wait', ms: 300 },
+    { verb: 'screenshot' },
+  ] as import('../shared/types.ts').Action[]);
+  assert.equal(kept?.length, 1);
+  assert.equal(kept?.[0].verb, 'tap');
+  assert.equal(distill([{ verb: 'look' }, { verb: 'say', text: 'hi' }] as import('../shared/types.ts').Action[]), null);
+});
+
+test('trajectory: one run becomes a replayable path, verified against the screen', async () => {
+  const device = new SimDevice(initialState());
+  const scripted = new ScriptedPlanner([
+    { verb: 'open_app', app: 'com.google.android.youtube' },
+    { verb: 'tap', target: { label: 'Upload a video' } },
+  ]);
+  const first = new AgentRunner({
+    device,
+    planner: scripted as never,
+    onEvent: () => {},
+    approve: async () => true,
+  });
+  const result = await first.run('open YouTube');
+  assert.equal(result.ok, true);
+  assert.ok(result.applied.length >= 2, 'the applied path is what gets learned');
+  assert.equal(device.simState.route, 'youtube.upload');
+
+  // the same goal, from the same screen, on a cold device
+  const learned = trajectoryFrom('open YouTube', new SimDevice(initialState()).observe(), result.applied);
+  assert.ok(learned);
+  const device2 = new SimDevice(initialState());
+  const cached = new CachedPlanner(new ExplodingPlanner() as never, cacheOf([learned!]));
+  const second = new AgentRunner({ device: device2, planner: cached, onEvent: () => {}, approve: async () => true });
+  const replay = await second.run('open YouTube');
+  assert.equal(replay.ok, true);
+  assert.equal(replay.steps, result.steps);
+  assert.equal(cached.replayed?.id, learned!.id);
+  assert.equal(device2.simState.route, 'youtube.upload');
+  assert.match(replay.said.join(' '), /(done this before|learned this one)/i);
+});
+
+test('trajectory: a path whose first target is gone is not replayed', async () => {
+  const skipped: string[] = [];
+  const device = new SimDevice(initialState());
+  const here = device.observe().route;
+  const stale = {
+    id: trajectoryId(here, 'tap create'),
+    goal: 'tap create',
+    route: here,
+    digest: '',
+    steps: [{ verb: 'tap', target: { label: 'A button that no longer exists' } }] as import('../shared/types.ts').Action[],
+    successes: 3,
+    failures: 0,
+    updatedAt: new Date().toISOString(),
+  };
+  const inner = new ScriptedPlanner([{ verb: 'key', key: 'home' }]);
+  const cached = new CachedPlanner(inner as never, cacheOf([stale]), { onSkip: (_t, why) => skipped.push(why) });
+  await new AgentRunner({ device, planner: cached, onEvent: () => {}, approve: async () => true }).run('tap create');
+  assert.equal(inner.calls, 1, 'fell through to the real planner');
+  assert.equal(cached.replayed, undefined);
+  assert.match(skipped[0] ?? '', /isn't on this screen/);
+});
+
+test('trajectory: two failures retire a path for good', async () => {
+  const tired = {
+    id: trajectoryId('home', 'open youtube'),
+    goal: 'open youtube',
+    route: 'home',
+    digest: '',
+    steps: [{ verb: 'open_app', app: 'com.google.android.youtube' }] as import('../shared/types.ts').Action[],
+    successes: 0,
+    failures: 2,
+    updatedAt: new Date().toISOString(),
+  };
+  const inner = new ScriptedPlanner([{ verb: 'key', key: 'home' }]);
+  const cached = new CachedPlanner(inner as never, cacheOf([tired]));
+  await new AgentRunner({
+    device: new SimDevice(initialState()),
+    planner: cached,
+    onEvent: () => {},
+    approve: async () => true,
+  }).run('open youtube');
+  assert.equal(inner.calls, 1);
+  assert.equal(cached.replayed, undefined);
+});
+
+test('training: the export is chat-format JSONL and honest about size', async () => {
+  const row = {
+    id: trajectoryId('youtube.home', 'tap upload a video'),
+    goal: 'tap Upload a video',
+    route: 'youtube.home',
+    digest: 'HOME  (youtube.home, com.google.android.youtube)\n1 [tap] "Upload a video"',
+    steps: [{ verb: 'tap', target: { label: 'Upload a video' } }] as import('../shared/types.ts').Action[],
+    successes: 1,
+    failures: 0,
+    updatedAt: new Date().toISOString(),
+  };
+  const examples = sftExamples([row]);
+  assert.equal(examples.length, 1);
+  const parsed = JSON.parse(toJsonl(examples).trim());
+  assert.equal(parsed.messages.length, 3);
+  assert.equal(parsed.messages[0].role, 'system');
+  assert.match(parsed.messages[1].content, /SCREEN:/);
+  const steps = JSON.parse(parsed.messages[2].content).steps;
+  assert.equal(steps[0].verb, 'tap');
+
+  const small = stats([row]);
+  assert.equal(small.examples, 1);
+  assert.equal(small.ready, false, 'one example is not a dataset, and it should say so');
+  assert.match(small.verdict, /keep using Nick/i);
+  assert.ok(toPlain(examples).includes('"prompt"'));
 });

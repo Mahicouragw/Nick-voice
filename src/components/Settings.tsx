@@ -24,13 +24,14 @@ export function SettingsPanel({
   speaking: boolean;
   setSpeaking: (v: boolean) => void;
 }) {
-  const [tab, setTab] = useState<'model' | 'skills' | 'device' | 'safety'>('model');
+  const [tab, setTab] = useState<'model' | 'skills' | 'device' | 'safety' | 'learning'>('model');
   const [copied, setCopied] = useState(false);
   const [keys, setKeys] = useState<any>(null);
   const [keyDraft, setKeyDraft] = useState<Record<string, string>>({});
   const [keyMsg, setKeyMsg] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [saving, setSaving] = useState<string | null>(null);
   const [storage, setStorage] = useState<any>(null);
+  const [learned, setLearned] = useState<any>(null);
   const [sbUrl, setSbUrl] = useState('');
   const [sbKey, setSbKey] = useState('');
   const [sbSaving, setSbSaving] = useState(false);
@@ -42,6 +43,10 @@ export function SettingsPanel({
     fetch('/api/keys')
       .then((r) => r.json())
       .then(setKeys)
+      .catch(() => {});
+    fetch('/api/trajectories')
+      .then((r) => r.json())
+      .then(setLearned)
       .catch(() => {});
     fetch('/api/storage')
       .then((r) => r.json())
@@ -132,6 +137,9 @@ export function SettingsPanel({
           </button>
           <button className={tab === 'safety' ? 'tab on' : 'tab'} onClick={() => setTab('safety')}>
             Safety
+          </button>
+          <button className={tab === 'learning' ? 'tab on' : 'tab'} onClick={() => setTab('learning')}>
+            Learning
           </button>
         </div>
 
@@ -373,6 +381,53 @@ export function SettingsPanel({
               </a>
             </p>
             {sbMsg && <p className={`tiny ${sbMsg.ok ? 'okmsg' : 'errmsg'}`}>{sbMsg.text}</p>}
+          </div>
+        )}
+
+        {tab === 'learning' && (
+          <div className="settings-body">
+            <h3>What Nick has learned from you</h3>
+            <p className="muted small">
+              Every time a model figures out a goal on a real screen and it works, the path is saved. Next
+              time the same request comes from the same screen, Nick replays it: no model call, no quota,
+              and it still works with the network down. Two failures retire a path, so a stale one cannot
+              keep failing quietly.
+            </p>
+            {learned ? (
+              <>
+                <div className="kv">
+                  <span>Saved paths</span>
+                  <strong>{learned.stats.examples}</strong>
+                </div>
+                <div className="kv">
+                  <span>Actions inside them</span>
+                  <strong>{learned.stats.actions}</strong>
+                </div>
+                <div className="kv">
+                  <span>Screens covered</span>
+                  <strong>{learned.stats.routes.length}</strong>
+                </div>
+                <p className={`tiny ${learned.stats.ready ? 'okmsg' : 'muted'}`}>{learned.stats.verdict}</p>
+                {learned.count > 0 && (
+                  <div className="row-actions">
+                    <a className="ghost linkbtn" href="/api/training/export?format=jsonl" download>
+                      Export training data (JSONL)
+                    </a>
+                    <a className="ghost linkbtn" href="/api/trajectories" target="_blank" rel="noreferrer">
+                      See the paths
+                    </a>
+                  </div>
+                )}
+                <p className="tiny muted">
+                  This is the honest path to your own model: a few hundred of these become a fine-tune for a
+                  3B planner, which is cheap to run and beats a general model at <em>your</em> screens. A
+                  trillion-parameter model is not the same thing as a useful one — see{' '}
+                  <code>docs/FINE-TUNE.md</code> for the numbers.
+                </p>
+              </>
+            ) : (
+              <p className="tiny muted">Reading…</p>
+            )}
           </div>
         )}
 

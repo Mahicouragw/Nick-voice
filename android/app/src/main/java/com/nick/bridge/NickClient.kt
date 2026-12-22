@@ -28,8 +28,11 @@ class NickClient(
         .build()
     private var socket: WebSocket? = null
     @Volatile private var connected = false
+    /** set by disconnect() so a late onFailure cannot start a reconnect loop */
+    @Volatile private var stopped = false
 
     fun connect() {
+        stopped = false
         onState("connecting")
         val req = Request.Builder().url(url).build()
         socket = http.newWebSocket(req, object : WebSocketListener() {
@@ -57,8 +60,9 @@ class NickClient(
 
             override fun onFailure(ws: WebSocket, t: Throwable, r: Response?) {
                 connected = false
-                onState("error: ${t.message}")
-                main.postDelayed({ connect() }, 4000) // reconnect, quietly
+                if (stopped) return
+                onState("offline")
+                main.postDelayed({ if (!stopped) connect() }, 4000) // reconnect, quietly
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
@@ -69,6 +73,7 @@ class NickClient(
     }
 
     fun disconnect() {
+        stopped = true
         connected = false
         socket?.close(1000, "bye")
         socket = null
