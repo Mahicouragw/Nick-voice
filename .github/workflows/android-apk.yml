@@ -23,6 +23,7 @@ on:
 # Publishing the APK to a Release needs write access to the repo contents.
 permissions:
   contents: write
+  issues: write
 
 jobs:
   build:
@@ -100,13 +101,33 @@ jobs:
       - name: Assemble (release if signed, otherwise a debug test build)
         working-directory: android
         run: |
+          set -o pipefail
           TASK=":app:assembleDebug"
           if [ "${{ steps.key.outputs.signed }}" = "true" ]; then TASK=":app:assembleRelease"; fi
           echo "gradle $TASK"
           gradle --no-daemon "$TASK" \
             -PappId="${{ github.event.inputs.app_id || 'com.nick.bridge' }}" \
             -PversionCode="${{ github.event.inputs.version_code || '2' }}" \
-            -PversionName="${{ github.event.inputs.version_name || '0.2.0' }}"
+            -PversionName="${{ github.event.inputs.version_name || '0.2.0' }}" 2>&1 | tee /tmp/gradle.log
+
+      # A failed compile must be readable without the Actions log (which some
+      # tokens cannot download). An issue is a plain, linkable transcript.
+      - name: Report the compiler output
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          {
+            echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo
+            echo '```'
+            grep -E "e: file|error:|FAILURE:|Execution failed|Unresolved reference|Caused by" /tmp/gradle.log 2>/dev/null | head -250 || tail -250 /tmp/gradle.log 2>/dev/null || echo "no log captured"
+            echo '```'
+          } > /tmp/report.md
+          gh issue create \
+            --title "APK build failed — run ${{ github.run_number }}" \
+            --body-file /tmp/report.md || echo "::warning title=Could not file the report::see the log above"
 
       - name: Verify the signature is the existing one
         working-directory: android
