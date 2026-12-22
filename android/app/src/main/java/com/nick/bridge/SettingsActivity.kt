@@ -287,8 +287,17 @@ class SettingsActivity : AppCompatActivity() {
                 }
                 if (cached != null) UpdateLog.add(this, "update: reusing the cached APK (${cached.length()} bytes)")
 
+                // A build with a different package name is a different app: the
+                // certificates are allowed to differ, and Android installs it
+                // alongside instead of refusing it as an update.
+                val innerPackage = Updater.apkPackageName(this, file.absolutePath)
+                val differentPackage = innerPackage != null && innerPackage != packageName
+                if (differentPackage) {
+                    UpdateLog.add(this, "update: $innerPackage is a different package — installing alongside")
+                }
+
                 // the gate that makes an in-app updater safe
-                if (!Updater.signatureMatches(this, file)) {
+                if (!differentPackage && !Updater.signatureMatches(this, file)) {
                     file.delete()
                     UpdateLog.add(this, "update: signature mismatch — refused")
                     error(

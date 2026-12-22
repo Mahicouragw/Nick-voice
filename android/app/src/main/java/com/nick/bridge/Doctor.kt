@@ -30,6 +30,9 @@ object Doctor {
     fun run(ctx: Context, log: (String) -> Unit) {
         val saved = NickPrefs.url(ctx)
         log("app ${Updater.installedName(ctx)} (build ${Updater.installedCode(ctx)})")
+        log("package: ${ctx.packageName}")
+        // the identity Android actually compares when it refuses an update
+        log("installed key: ${Updater.installedFingerprint(ctx)?.take(16) ?: "unknown"}…")
         log("state: ${NickLink.current()}${NickLink.session?.let { " · session $it" } ?: ""}")
 
         if (saved == null) {

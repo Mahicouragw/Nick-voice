@@ -81,3 +81,24 @@ nick.yourdomain.com {
 | Runs reset after restart | no database | set `SUPABASE_URL` + `SUPABASE_SERVICE_KEY` |
 | Bridge won't connect | `ws://` vs `wss://` | on https hosts it must be `wss://` |
 | Publishing says "dry run" | no OAuth | see SETUP.md §5 — it will never claim otherwise |
+
+## Where the signing key lives (and why that is the whole story)
+
+An APK can only update an installed app if **both the package name and the signing
+key match**. Two attempts at getting that key stable failed for the same reason:
+
+- a debug keystore is generated per machine, so two runners produce two keys
+- an `actions/cache`d keystore is scoped **per branch**, so two branches produce
+  two keys
+
+Both looked fine in CI and both produced "package conflicts with an existing
+package" on the phone.
+
+So the sideload key is a file in this repository: `android/nick.keystore`
+(PKCS#12, alias `nickrelease`, password `nickbridge`), wired into the `debug`
+build type. Every build — any branch, any runner, any day — is signed with it, and
+the workflow **fails** if the APK it produced was signed with anything else.
+
+It is not a secret and is not meant to be: it is the identity of a sideloaded test
+app, and it is public so that identity can never drift again. The release build
+still uses the real key from `keystore.properties` when that file exists.
