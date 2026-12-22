@@ -96,8 +96,7 @@ class NickAccessibilityService : AccessibilityService() {
             "swipe" -> {
                 val f = action.getJSONObject("from")
                 val t = action.getJSONObject("to")
-                swipe(f.getInt("x").toFloat(), f.getInt("y").toFloat(), t.getInt("x").toFloat(), t.getInt("y").toFloat())
-                    to "swiped"
+                swipe(f.getInt("x").toFloat(), f.getInt("y").toFloat(), t.getInt("x").toFloat(), t.getInt("y").toFloat()) to "swiped"
             }
             "scroll" -> scroll(action.optString("direction", "down"))
             "open_app" -> openApp(action.getString("app"))
