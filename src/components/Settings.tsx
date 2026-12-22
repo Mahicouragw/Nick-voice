@@ -40,6 +40,14 @@ export function SettingsPanel({
   const [pairing, setPairing] = useState<{ token: string; source: string; serverUrl: string; workflow: string } | null>(null);
   const [pairingWhy, setPairingWhy] = useState<'locked' | 'stale' | 'loading'>('loading');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [models, setModels] = useState<{
+    label?: string;
+    configured?: string | null;
+    using?: string | null;
+    available?: string[];
+    note?: string;
+  } | null>(null);
+  const [modelBusy, setModelBusy] = useState(false);
 
   const loadPairing = (token = localStorage.getItem('nick_owner') ?? '') => {
     fetch('/api/bridge/token', { headers: token ? { 'x-nick-owner': token } : {} })
@@ -56,6 +64,33 @@ export function SettingsPanel({
         setPairing(null);
         setPairingWhy('stale');
       });
+  };
+
+  /**
+   * Google retires model names for new keys: "gemini-2.5-flash is not available
+   * to new users". When that happens the app asks the key what it *can* call and
+   * pins one of those — no environment variable, no redeploy.
+   */
+  const findModels = () => {
+    setModelBusy(true);
+    fetch('/api/model')
+      .then((r) => r.json())
+      .then(setModels)
+      .catch(() => setModels({ note: 'could not ask the provider' }))
+      .finally(() => setModelBusy(false));
+  };
+
+  const pinModel = (model: string) => {
+    setModelBusy(true);
+    fetch('/api/model', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...ownerHeaders() },
+      body: JSON.stringify({ model }),
+    })
+      .then((r) => r.json())
+      .then((r) => setModels((prev) => ({ ...(prev ?? {}), using: r.using, picked: true } as any)))
+      .catch(() => {})
+      .finally(() => setModelBusy(false));
   };
 
   const copy = (label: string, value: string) => {
@@ -375,6 +410,41 @@ export function SettingsPanel({
               <span>Storage</span>
               <strong>{boot?.store ?? '…'}</strong>
             </div>
+
+            {/* what the key can actually call — the fix for "model not available to new users" */}
+            <div className="kv">
+              <span>Configured model</span>
+              <strong>{boot?.provider?.configured ?? '—'}</strong>
+            </div>
+            <div className="kv">
+              <span>Model in use</span>
+              <strong>{models?.using ?? boot?.provider?.model ?? '—'}</strong>
+            </div>
+            <p className="tiny muted">
+              If a run says the model is not available, ask the key what it offers and pin one of those. This
+              is the same list Google&apos;s API returns, and it survives a restart.
+            </p>
+            <button className="ghost" disabled={modelBusy} onClick={findModels}>
+              {modelBusy ? 'asking the provider…' : 'Find a working model'}
+            </button>
+            {models?.note && <p className="tiny muted">{models.note}</p>}
+            {!!models?.available?.length && (
+              <div className="chips" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
+                {models.available
+                  .filter((m) => /flash|llama|qwen|gpt|free|gemini/i.test(m))
+                  .slice(0, 12)
+                  .map((m) => (
+                    <button
+                      key={m}
+                      className={`ghost ${models.using === m ? 'on' : ''}`}
+                      onClick={() => pinModel(m)}
+                      title="Use this model for every run"
+                    >
+                      {m}
+                    </button>
+                  ))}
+              </div>
+            )}
             <div className="kv">
               <span>Speak replies out loud</span>
               <button className={`switch ${speaking ? 'on' : ''}`} onClick={() => setSpeaking(!speaking)}>

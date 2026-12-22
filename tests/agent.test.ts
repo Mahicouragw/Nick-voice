@@ -643,3 +643,66 @@ test('the bridge passes a phone picture through to the observation', async () =>
   const tap = await device.execute({ verb: 'look' } as Action);
   assert.equal(tap.frame, undefined);
 });
+
+/* --------------------------------------------------------------- model choice */
+
+/**
+ * "This model is not available to new users" is a 404 with a helpful sentence,
+ * and it used to be the end of the session. The key itself knows what it can
+ * call, so the app asks and moves on.
+ */
+test('a retired model name is replaced by one the key actually offers', async () => {
+  const { chatWith, modelFor, preferredModel, isModelProblem } = await import('../server/llm.ts');
+  const realFetch = globalThis.fetch;
+  const called: string[] = [];
+
+  globalThis.fetch = (async (url: unknown, init: any) => {
+    const target = String(url);
+    if (target.endsWith('/models')) {
+      return new Response(
+        JSON.stringify({
+          data: [
+            { id: 'models/text-embedding-004' },
+            { id: 'models/gemini-2.5-flash' },
+            { id: 'models/gemini-2.0-flash' },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    const body = JSON.parse(init.body);
+    called.push(body.model);
+    if (body.model === 'gemini-9-retired') {
+      return new Response(
+        JSON.stringify({ error: { message: 'models/gemini-9-retired is not available to new users' } }),
+        { status: 404 },
+      );
+    }
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'hello' } }] }), { status: 200 });
+  }) as never;
+
+  try {
+    const cfg = {
+      id: 'test-provider',
+      label: 'Test provider',
+      baseUrl: 'https://example.test/v1',
+      apiKey: 'k',
+      model: 'gemini-9-retired',
+      vision: true,
+      signup: '',
+      free: '',
+    };
+    const answer = await chatWith(cfg as never, [{ role: 'user', content: 'hi' }]);
+    assert.equal(answer, 'hello');
+    assert.deepEqual(called, ['gemini-9-retired', 'gemini-2.5-flash'], 'one retry, with the best model offered');
+    assert.equal(modelFor(cfg as never), 'gemini-2.5-flash', 'the working model is remembered');
+
+    assert.equal(preferredModel(['text-embedding-004', 'gemini-2.0-flash']), 'gemini-2.0-flash', 'embeddings never win');
+    assert.equal(preferredModel([]), null);
+    assert.equal(isModelProblem('LlmError: 404: models/x is not available to new users'), true);
+    assert.equal(isModelProblem('timed out after 45s'), false, 'a timeout is not a model-name problem');
+    assert.equal(isModelProblem('429 quota exceeded'), false);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

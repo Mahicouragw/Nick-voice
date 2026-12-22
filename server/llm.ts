@@ -91,15 +91,175 @@ export function detectProvider(env: Record<string, string | undefined> = process
   return null;
 }
 
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+
 export class LlmError extends Error {}
+
+/* ------------------------------------------------------------- model choice */
+
+/**
+ * Which model this key can actually use.
+ *
+ * Google retires model names for new API keys: a key created today answers
+ * `404 models/gemini-2.5-flash is not available to new users — please use a
+ * newer model`. The env var then points at a name the account cannot reach, and
+ * every run fails with a message written for a developer, not for the person
+ * holding the phone.
+ *
+ * So we ask the provider what it offers (`GET /models`, part of the same free
+ * key), pick a flash-class model that supports vision, and remember it for the
+ * life of the process. The person does not need to know a model name; if the
+ * key has nothing usable we say exactly that, with the list.
+ */
+const workingModel = new Map<string, string>();
+
+/**
+ * Remembered across restarts, because a server that re-learns the model on every
+ * boot burns a request per run and forgets a choice the person made on purpose.
+ */
+const OVERRIDE_FILE = path.resolve('.data/model.json');
+
+function readOverrides(): Record<string, string> {
+  try {
+    return JSON.parse(readFileSync(OVERRIDE_FILE, 'utf8')) as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
+for (const [id, model] of Object.entries(readOverrides())) {
+  if (id && model) workingModel.set(id, String(model));
+}
+
+/** Pin a model for this provider, now and on the next boot. */
+export function useModel(cfg: ProviderConfig, model: string): string {
+  const clean = model.replace(/^models\//, '').trim();
+  if (!clean) return modelFor(cfg);
+  workingModel.set(cfg.id, clean);
+  try {
+    mkdirSync(path.dirname(OVERRIDE_FILE), { recursive: true });
+    writeFileSync(OVERRIDE_FILE, JSON.stringify({ ...readOverrides(), [cfg.id]: clean }, null, 2));
+  } catch {
+    // a read-only filesystem still gets the in-memory pin
+  }
+  return clean;
+}
+
+/** The model this provider will use right now. */
+export function modelFor(cfg: ProviderConfig): string {
+  return workingModel.get(cfg.id) ?? cfg.model;
+}
+
+/** True when an error means "this model name is not usable on this key". */
+export function isModelProblem(message: string): boolean {
+  const m = message.toLowerCase();
+  if (m.includes('timed out') || m.includes('quota') || m.includes('rate limit')) return false;
+  return [
+    'not found',
+    'not supported',
+    'unsupported',
+    'not available',
+    'no longer available',
+    'unknown model',
+    'invalid model',
+    'does not exist',
+    'model_not_found',
+    'deprecated',
+    'is not a valid',
+  ].some((needle) => m.includes(needle));
+}
+
+/**
+ * Rank what the provider offers. The app needs vision, speed and a free tier, in
+ * that order — so flash-class Gemini first, and never an embedding, image, TTS,
+ * Live or preview model that would be billed differently or return no text.
+ */
+export function preferredModel(ids: string[], wanted?: string): string | null {
+  const clean = [...new Set(ids.map((id) => id.replace(/^models\//, '').trim()).filter(Boolean))];
+  if (!clean.length) return null;
+
+  const score = (id: string) => {
+    const s = id.toLowerCase();
+    let n = 0;
+    if (s.includes('flash')) n += 50;
+    if (s.includes('2.5')) n += 20;
+    if (s.includes('2.0')) n += 15;
+    if (s.includes('lite')) n -= 5;
+    if (/(embed|embedding|image|imagen|tts|audio|aqa|learnlm|live|thinking|exp\b|preview)/.test(s)) n -= 100;
+    if (wanted && s === wanted.toLowerCase()) n += 5;
+    return n;
+  };
+
+  const ranked = [...clean].sort((a, b) => score(b) - score(a) || a.localeCompare(b));
+  return score(ranked[0]) > 0 ? ranked[0] : null;
+}
+
+/** What this key may call, for the Settings list. */
+export async function availableModels(cfg: ProviderConfig): Promise<string[]> {
+  const ids = await listModels(cfg);
+  return [...new Set(ids.map((id) => id.replace(/^models\//, '').trim()).filter(Boolean))].sort();
+}
+
+/** Ask the provider which models this key may call. Empty on any failure. */
+async function listModels(cfg: ProviderConfig): Promise<string[]> {
+  try {
+    const res = await fetch(`${cfg.baseUrl}/models`, {
+      headers: { authorization: `Bearer ${cfg.apiKey}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as any;
+    const rows = Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : [];
+    return rows.map((r: any) => String(r?.id ?? r?.name ?? '')).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+/* ------------------------------------------------------------------- talking */
 
 export async function chatWith(
   cfg: ProviderConfig,
   messages: Msg[],
   opts: { json?: boolean; temperature?: number; maxTokens?: number; timeoutMs?: number } = {},
 ): Promise<string> {
+  let model = modelFor(cfg);
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await requestOnce(cfg, model, messages, opts);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (attempt > 0 || !isModelProblem(message)) throw err;
+
+      const ids = await listModels(cfg);
+      const better = preferredModel(ids, cfg.model);
+      if (!better || better === model) {
+        const offered = ids.slice(0, 15).join(', ');
+        throw new LlmError(
+          `${cfg.label} cannot use the model "${model}" on this key` +
+            (offered
+              ? `. This key offers: ${offered}. Set the model in Settings → Keys, or GEMINI_MODEL in Render → Environment.`
+              : '. The key could not list any model — check that the key is valid and the Generative Language API is enabled.'),
+        );
+      }
+      workingModel.set(cfg.id, better);
+      console.log(`  model: "${model}" is not available on this key → using "${better}"`);
+      model = better;
+    }
+  }
+  throw new LlmError(`${cfg.label} could not answer`);
+}
+
+async function requestOnce(
+  cfg: ProviderConfig,
+  model: string,
+  messages: Msg[],
+  opts: { json?: boolean; temperature?: number; maxTokens?: number; timeoutMs?: number },
+): Promise<string> {
   const body: Record<string, unknown> = {
-    model: cfg.model,
+    model,
     messages,
     temperature: opts.temperature ?? 0.2,
     max_tokens: opts.maxTokens ?? 1200,
