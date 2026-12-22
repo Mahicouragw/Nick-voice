@@ -40,7 +40,8 @@ object NickLink {
 
     /** Connect (or reconnect) using the URL saved on this device. */
     fun start(ctx: Context): Boolean {
-        val url = NickPrefs.url(ctx) ?: return false
+        val base = NickPrefs.url(ctx) ?: return false
+        val url = NickPrefs.withToken(base)
         if (client != null) return true
         val c = NickClient(url) { s -> set(s) }
         client = c

@@ -40,7 +40,23 @@ let store = makeStore();
 let keyBag = await loadKeys();
 const providerEnv = () => mergeEnv(keyBag);
 const currentProvider = () => detectProvider(providerEnv());
-const hub = createBridgeHub(process.env.NICK_BRIDGE_TOKEN);
+/**
+ * A phone that connects with the owner token attaches to whoever is using the
+ * app. Tracking the last active session is what makes the device URL stable:
+ * it no longer contains a per-browser id, so it can be baked into the APK.
+ */
+let liveSession: string | null = null;
+
+const hub = createBridgeHub(process.env.NICK_BRIDGE_TOKEN, { activeSession: () => liveSession });
+
+/** When the phone arrives, it becomes the device — no button to remember. */
+hub.onAttach((sessionId, device) => {
+  const s = sessions.get(sessionId) ?? (liveSession ? sessions.get(liveSession) : undefined);
+  if (s) {
+    s.device = device;
+    s.phone = device.label;
+  }
+});
 
 interface Session {
   id: string;
@@ -55,6 +71,17 @@ interface Session {
   settings: Settings;
   /** everything said in this session, so follow-ups have context */
   turns: { role: 'user' | 'agent'; text: string; at: number }[];
+  /** set when a real phone is driving this session */
+  phone?: string;
+  /** model-driven runs today — the shared key has a finite free quota */
+  modelRuns: number;
+  day: string;
+}
+
+const DAILY_MODEL_RUNS = Number(process.env.NICK_DAILY_MODEL_RUNS ?? 200);
+
+function today(): string {
+  return new Date().toISOString().slice(0, 10);
 }
 
 interface Settings {
@@ -102,10 +129,14 @@ function sessionFor(req: express.Request, res: express.Response): Session {
       memories: [],
       settings: { ...DEFAULT_SETTINGS },
       turns: [],
+      modelRuns: 0,
+      day: today(),
     });
     res.setHeader('set-cookie', `nick_sid=${sid}; Path=/; Max-Age=31536000; SameSite=Lax`);
   }
-  return sessions.get(sid)!;
+  const s = sessions.get(sid)!;
+  liveSession = s.id;
+  return s;
 }
 
 const mediaOf = (s: Session): MediaFile[] => {
@@ -143,7 +174,15 @@ function bootstrap(s: Session) {
       : null,
     store: store.kind,
     device: isBridge(s) ? { mode: 'bridge', label: (s.device as BridgeDevice).label } : { mode: 'sim', label: 'Android simulator' },
-    bridgePath: `/bridge?session=${s.id}`,
+    // stable when a token is configured: no session id, so it survives refreshes
+    bridgePath: process.env.NICK_BRIDGE_TOKEN ? '/bridge?token=<owner-token>' : `/bridge?session=${s.id}`,
+    bridge: {
+      connected: hub.count(),
+      label: hub.label(),
+      requiresToken: !!process.env.NICK_BRIDGE_TOKEN,
+    },
+    quota: { modelRuns: s.modelRuns, cap: DAILY_MODEL_RUNS },
+    owner: { locked: !ownerOpen },
     screen: s.device.observe(),
     digest: screenDigest(s.device.observe()),
     media: mediaOf(s),
@@ -244,7 +283,21 @@ app.post('/api/run', async (req, res) => {
   s.running = true;
   s.abort = new AbortController();
   const startedAt = new Date();
-  const provider = currentProvider();
+  const configured = currentProvider();
+  // the owner pays for everyone, so a shared key gets a daily budget; past it we
+  // quietly fall back to recipes rather than sending someone an error mid-task
+  if (s.day !== today()) {
+    s.day = today();
+    s.modelRuns = 0;
+  }
+  const provider = configured && s.modelRuns < DAILY_MODEL_RUNS ? configured : undefined;
+  if (configured && !provider) {
+    write({
+      type: 'thought',
+      at: Date.now(),
+      text: `That is ${DAILY_MODEL_RUNS} model-driven runs today — the free quota has to last. Recipes still work, and the counter resets at midnight.`,
+    });
+  }
   const model = provider
     ? new LlmPlanner((messages, opts) => chatWith(provider, messages, opts), provider.label)
     : undefined;
@@ -271,6 +324,7 @@ app.post('/api/run', async (req, res) => {
   });
   write({ type: 'screen', at: Date.now(), screen: s.device.observe() });
 
+  if (provider) s.modelRuns++;
   s.turns.push({ role: 'user', text: goal, at: Date.now() });
   s.turns = s.turns.slice(-40);
 
@@ -404,6 +458,34 @@ app.post('/api/stop', (req, res) => {
 
 /* ------------------------------------------------------------------- vision */
 
+/* ------------------------------------------------------------------- owner */
+
+/**
+ * One server, many people.
+ *
+ * The owner configures one key (GEMINI_API_KEY in the environment, or pasted
+ * once here) and *every* session uses it — no user ever handles a key. That is
+ * the only model that makes sense for "my key, everyone uses it". What it needs
+ * is a lock: NICK_OWNER_TOKEN, after which changing keys or pointing the
+ * database somewhere else requires the token. Reading status stays open, because
+ * the UI has to be able to say what is configured.
+ */
+const OWNER_TOKEN = process.env.NICK_OWNER_TOKEN ?? '';
+const ownerOpen = !OWNER_TOKEN;
+
+function isOwner(req: express.Request): boolean {
+  if (ownerOpen) return true;
+  const header = String(req.headers['x-nick-owner'] ?? '');
+  const query = String((req.query as Record<string, unknown>)?.owner ?? '');
+  return header === OWNER_TOKEN || query === OWNER_TOKEN;
+}
+
+function requireOwner(req: express.Request, res: express.Response): boolean {
+  if (isOwner(req)) return true;
+  res.status(401).json({ error: 'owner only', hint: 'This server has NICK_OWNER_TOKEN set. Enter it in Settings → Setup.' });
+  return false;
+}
+
 /* -------------------------------------------------------------- trajectories */
 
 /**
@@ -449,6 +531,7 @@ app.get('/api/storage', (_req, res) => {
  * the change takes effect on the next command.
  */
 app.post('/api/storage', async (req, res) => {
+  if (!requireOwner(req, res)) return;
   const { url, key } = (req.body ?? {}) as { url?: string; key?: string };
   const cleanUrl = String(url ?? '').trim().replace(/\/+$/, '');
   const cleanKey = String(key ?? '').trim();
@@ -493,6 +576,7 @@ app.get('/api/keys', (_req, res) => {
  * recipes that currently work.
  */
 app.post('/api/keys', async (req, res) => {
+  if (!requireOwner(req, res)) return;
   const { id, key } = (req.body ?? {}) as { id?: string; key?: string };
   if (!id || !PROVIDERS.some((p) => p.id === id)) return res.status(400).json({ error: 'unknown provider id' });
   const value = String(key ?? '').trim();
@@ -511,6 +595,7 @@ app.post('/api/keys', async (req, res) => {
 });
 
 app.delete('/api/keys/:id', async (req, res) => {
+  if (!requireOwner(req, res)) return;
   await clearKey(req.params.id);
   keyBag = await loadKeys();
   res.json({ ok: true });

@@ -193,6 +193,41 @@ export default function App() {
         </div>
       </header>
 
+      {/* The single most confusing thing in this app: the phone on screen is a
+          demo, not your phone. Say so, and make the fix one tap away. */}
+      {boot && boot.device?.mode !== 'bridge' && (
+        <div className="banner warn">
+          <strong>This is the demo phone, not your phone.</strong> Commands act on the picture below —
+          that is why YouTube "opens" here and nothing happens on your device.{' '}
+          {boot.bridge?.connected > 0 ? (
+            <>
+              A phone is connected —{' '}
+              <button
+                className="link"
+                onClick={async () => {
+                  await useDevice('bridge').catch(() => {});
+                  setBoot(await bootstrap());
+                }}
+              >
+                drive it now
+              </button>
+              .
+            </>
+          ) : (
+            <>
+              <button className="link" onClick={() => setPanel('settings')}>
+                Connect your phone
+              </button>{' '}
+              (one URL, pasted once — or bake it into the APK and never paste anything).
+            </>
+          )}
+        </div>
+      )}
+      {boot?.device?.mode === 'bridge' && (
+        <div className="banner ok">
+          Driving <strong>{boot.device.label}</strong> — the real device. Everything you ask happens on it.
+        </div>
+      )}
       {voice.error && <div className="banner error">{voice.error}</div>}
       {!boot?.provider && boot && (
         <div className="banner info">

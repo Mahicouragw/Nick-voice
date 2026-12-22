@@ -22,6 +22,11 @@ android {
     namespace = "com.nick.bridge"
     compileSdk = 35
 
+    // Baked-in pairing: build with -PserverUrl=https://host -PbridgeToken=… and the
+    // app is already pointed at your server on first launch. Nothing to paste.
+    val defaultServer = (project.findProperty("serverUrl") as String?) ?: ""
+    val defaultToken = (project.findProperty("bridgeToken") as String?) ?: ""
+
     defaultConfig {
         // Override with -PappId=... to match an existing install. You must keep
         // BOTH the applicationId and the signing key identical to update in place.
@@ -30,6 +35,8 @@ android {
         targetSdk = 35
         versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 1
         versionName = (project.findProperty("versionName") as String?) ?: "0.1.0"
+        buildConfigField("String", "DEFAULT_SERVER", "\"$defaultServer\"")
+        buildConfigField("String", "DEFAULT_TOKEN", "\"$defaultToken\"")
     }
 
     signingConfigs {
@@ -59,7 +66,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { viewBinding = false }
+    buildFeatures {
+        viewBinding = false
+        buildConfig = true
+    }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
 

@@ -20,3 +20,12 @@ services:
         sync: false
       - key: SUPABASE_SERVICE_KEY
         sync: false
+      # lets the APK connect with a stable URL and no session id (bake it into the APK)
+      - key: NICK_BRIDGE_TOKEN
+        sync: false
+      # stops strangers changing your keys; only you need to know it
+      - key: NICK_OWNER_TOKEN
+        sync: false
+      # one shared key serves every user, so cap it (recipes work past the cap)
+      - key: NICK_DAILY_MODEL_RUNS
+        value: "200"

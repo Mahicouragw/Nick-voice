@@ -103,14 +103,31 @@ export interface BridgeHub {
   attach(server: Server): void;
   deviceFor(sessionId: string): BridgeDevice | null;
   onAttach(fn: (sessionId: string, device: BridgeDevice) => void): void;
+  /** how many phones are connected right now, for the UI banner */
+  count(): number;
+  label(): string | null;
 }
 
-export function createBridgeHub(token?: string): BridgeHub {
+export interface HubOptions {
+  /**
+   * Where a phone lands when it connects with no `?session=`.
+   *
+   * Without this, every browser refresh produced a new session id, so the URL
+   * baked into an APK went stale — which is why pairing used to mean copying a
+   * changing string by hand. With it, the device URL is stable and the phone
+   * attaches to whoever is actually using the app.
+   */
+  activeSession?: () => string | null;
+}
+
+export function createBridgeHub(token?: string, opts: HubOptions = {}): BridgeHub {
   const devices = new Map<string, BridgeDevice>();
   const listeners: ((sessionId: string, device: BridgeDevice) => void)[] = [];
   const wss = new WebSocketServer({ noServer: true });
 
   return {
+    count: () => devices.size,
+    label: () => [...devices.values()][0]?.label ?? null,
     attach(server) {
       server.on('upgrade', (req, socket, head) => {
         let url: URL;
@@ -120,12 +137,17 @@ export function createBridgeHub(token?: string): BridgeHub {
           return;
         }
         if (url.pathname !== '/bridge') return; // HMR and anything else keeps its own path
-        if (token && url.searchParams.get('token') !== token) {
+        const presented = url.searchParams.get('token') ?? '';
+        if (token && presented !== token) {
           socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
           socket.destroy();
           return;
         }
-        const sessionId = url.searchParams.get('session') ?? 'bridge';
+        // A token plus no session is the pairing-free case: the phone claims
+        // whichever session is live. A bare ?session= still works for local dev.
+        const sessionId =
+          url.searchParams.get('session') ??
+          (token ? opts.activeSession?.() ?? 'bridge' : 'bridge');
         wss.handleUpgrade(req, socket, head, (ws) => {
           const device = new BridgeDevice(ws, 'android');
           devices.set(sessionId, device);

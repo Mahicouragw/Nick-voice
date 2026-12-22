@@ -36,6 +36,16 @@ export function SettingsPanel({
   const [sbKey, setSbKey] = useState('');
   const [sbSaving, setSbSaving] = useState(false);
   const [sbMsg, setSbMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [ownerToken, setOwnerToken] = useState<string>(() => localStorage.getItem('nick_owner') ?? '');
+
+  const ownerHeaders = (): Record<string, string> =>
+    localStorage.getItem('nick_owner') ? { 'x-nick-owner': localStorage.getItem('nick_owner') as string } : {};
+
+  const saveOwnerToken = (v: string) => {
+    setOwnerToken(v);
+    if (v.trim()) localStorage.setItem('nick_owner', v.trim());
+    else localStorage.removeItem('nick_owner');
+  };
   const keyRows: { id: string; label: string; signup: string; envVar: string; free: string; prefixHint: string }[] =
     keys?.providers ?? boot?.keys ?? [];
 
@@ -63,7 +73,7 @@ export function SettingsPanel({
     try {
       const res = await fetch('/api/storage', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...ownerHeaders() },
         body: JSON.stringify({ url: sbUrl, key: sbKey }),
       });
       const data = await res.json();
@@ -88,7 +98,7 @@ export function SettingsPanel({
     try {
       const res = await fetch('/api/keys', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...ownerHeaders() },
         body: JSON.stringify({ id, key: value }),
       });
       const data = await res.json();
@@ -108,11 +118,15 @@ export function SettingsPanel({
   };
 
   const removeKeyFor = async (id: string) => {
-    await fetch(`/api/keys/${id}`, { method: 'DELETE' }).catch(() => {});
+    await fetch(`/api/keys/${id}`, { method: 'DELETE', headers: ownerHeaders() }).catch(() => {});
     setKeys(await fetch('/api/keys').then((r) => r.json()).catch(() => null));
   };
+  const wsBase = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`;
+  const needsToken = !!boot?.bridge?.requiresToken;
   const bridgeUrl = boot?.bridgePath
-    ? `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${boot.bridgePath}`
+    ? needsToken
+      ? `${wsBase}/bridge${ownerToken ? `?token=${ownerToken}` : '?token=<owner-token>'}`
+      : `${wsBase}${boot.bridgePath}`
     : '';
 
   return (
@@ -193,6 +207,33 @@ export function SettingsPanel({
                     Paste it →
                   </button>
                 </div>
+              </div>
+
+              <div className="key-row">
+                <div className="key-head">
+                  <strong>Who adds keys? <span className="pill">you, once</span></strong>
+                  <span className="dotline on">users never see a key</span>
+                </div>
+                <p className="tiny muted">
+                  A key on the server is shared by everyone who opens this URL — that is the whole point of
+                  hosting it. Nobody else installs anything or pastes anything. The daily cap
+                  ({boot?.quota?.cap ?? 200} model runs) exists so one person cannot burn the free quota for
+                  everybody; past it, recipes keep working.
+                </p>
+                <div className="key-input">
+                  <input
+                    type="password"
+                    placeholder="Owner token (only if the server sets NICK_OWNER_TOKEN)"
+                    value={ownerToken}
+                    onChange={(e) => saveOwnerToken(e.target.value)}
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </div>
+                <p className="tiny muted">
+                  Set <code>NICK_OWNER_TOKEN</code> on the server to stop strangers changing your keys. It is
+                  stored in this browser only, and also fills in the bridge URL below.
+                </p>
               </div>
 
               <div className="key-row">

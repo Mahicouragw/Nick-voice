@@ -17,6 +17,14 @@ on:
         description: "versionName"
         required: false
         default: "0.2.0"
+      server_url:
+        description: "Optional: your deployed URL (https://nick-xxx.onrender.com). Baked into the APK so there is NOTHING to paste on the phone."
+        required: false
+        default: ""
+      bridge_token:
+        description: "Optional: the server's NICK_BRIDGE_TOKEN. Baked in so the phone pairs itself."
+        required: false
+        default: ""
   push:
     tags: ["apk-*"]
 
@@ -108,7 +116,9 @@ jobs:
           gradle --no-daemon "$TASK" \
             -PappId="${{ github.event.inputs.app_id || 'com.nick.bridge' }}" \
             -PversionCode="${{ github.event.inputs.version_code || '2' }}" \
-            -PversionName="${{ github.event.inputs.version_name || '0.2.0' }}" 2>&1 | tee /tmp/gradle.log
+            -PversionName="${{ github.event.inputs.version_name || '0.2.0' }}" \
+            -PserverUrl="${{ github.event.inputs.server_url }}" \
+            -PbridgeToken="${{ github.event.inputs.bridge_token }}" 2>&1 | tee /tmp/gradle.log
 
       # A failed compile must be readable without the Actions log (which some
       # tokens cannot download). An issue is a plain, linkable transcript.
@@ -157,6 +167,7 @@ jobs:
           APK=$(find android/app/build/outputs/apk -name '*.apk' | head -1)
           [ -n "$APK" ] || { echo "::error title=No APK produced::look at the assemble step"; exit 1; }
           SHA=$(cd "$(dirname "$APK")" && sha256sum "$(basename "$APK")" > "$(basename "$APK").sha256" && cat "$(basename "$APK").sha256")
+          BAKED="${{ github.event.inputs.server_url }}"
           if [ "$SIGNED" = "true" ]; then
             NOTE="Signed with your existing key — installs over your current app."
           else
@@ -164,6 +175,11 @@ jobs:
           fi
           PRERELEASE=""
           [ "$SIGNED" = "true" ] || PRERELEASE="--prerelease"
+          if [ -n "$BAKED" ]; then
+            NOTE="$NOTE
+
+          **Already paired.** This build has \`$BAKED\` baked in: install it, grant app access, done — no URL to paste."
+          fi
           gh release create "$TAG" "$APK" "$APK.sha256" $PRERELEASE \
             --title "Nick Bridge $VN (build ${{ github.run_number }})" \
             --notes "$NOTE

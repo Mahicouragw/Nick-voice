@@ -47,7 +47,13 @@ fine-tuning set — that is the honest route to your own model, and
 [`docs/FINE-TUNE.md`](docs/FINE-TUNE.md) has the real numbers (a 3B model on your
 own screens, not a trillion-parameter fantasy).
 
-**5. It stays live.** This is the part that makes it feel like Skydive rather than a
+**5. The phone is the real phone.** The picture in the browser is a simulator, so
+nothing you say can accidentally touch your device while you are trying things.
+Connect the APK once (or build it with `server_url` + `bridge_token` baked in and
+connect *nothing*) and the session switches to the real device automatically — the
+banner turns green and names it.
+
+**6. It stays live.** This is the part that makes it feel like Skydive rather than a
 form. A session keeps its screen *and* its conversation, so after the first
 command you just keep talking:
 
@@ -69,7 +75,7 @@ to the model with the conversation so far, so "make it shorter" knows what *it* 
 **freezes** and shows you the exact tap. Say *"yes"*, press **Allow once**, or
 ignore it — nothing happens without you. Declining stops the run where it stands.
 
-**6. Two ways to be helped.** Above the input:
+**7. Two ways to be helped.** Above the input:
 
 * **Do it** — Nick taps for you (default)
 * **Show me** — guide mode. Nick opens the right app, then puts a pulsing ring
