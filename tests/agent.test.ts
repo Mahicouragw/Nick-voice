@@ -146,6 +146,82 @@ test('offline planner: unknown goals fail gracefully and suggest what works', as
   assert.match(said, /open Instagram/);
 });
 
+/* --------------------------------------------- live session: follow-ups */
+
+/** Same device, new runner per command — exactly what the server does. */
+function session(device: SimDevice) {
+  return (goal: string, approveResult = true) => {
+    const events: AgentEvent[] = [];
+    const runner = new AgentRunner({
+      device,
+      planner: new OfflinePlanner(),
+      onEvent: (e) => events.push(e),
+      approve: async () => approveResult,
+      media: () => device.simState.files,
+    });
+    return runner.run(goal).then((r) => ({ ...r, events }));
+  };
+}
+
+test('a session stays live: open YouTube, then keep commanding', async () => {
+  const device = new SimDevice(initialState());
+  const say = session(device);
+
+  const first = await say('open YouTube');
+  assert.ok(first.ok, first.stopped);
+  assert.equal(device.simState.route, 'youtube.home');
+
+  // follow-up 1: a control that only exists because we are here
+  const second = await say('tap Upload a video');
+  assert.ok(second.ok, second.stopped);
+  assert.equal(device.simState.route, 'youtube.upload');
+
+  // follow-up 2: navigation, no recipe knows about YouTube
+  const third = await say('go home');
+  assert.ok(third.ok, third.stopped);
+  assert.equal(device.simState.route, 'home');
+
+  // follow-up 3: back works from anywhere
+  await say('open Instagram');
+  const fourth = await say('back');
+  assert.equal(device.simState.route, 'home', 'back returns to the launcher');
+  assert.ok(fourth.ok);
+});
+
+test('a session can type into the field that is on screen', async () => {
+  const device = new SimDevice(initialState());
+  const say = session(device);
+  await say('open YouTube');
+  await say('tap Search');
+  const typed = await say('type "hyderabad food"');
+  assert.ok(typed.ok, typed.stopped);
+  assert.equal(device.simState.texts.ytq, 'hyderabad food');
+});
+
+test('follow.tap declines instead of tapping a label that is not there', () => {
+  const device = new SimDevice(initialState());
+  const screen = render(device.simState);
+  assert.equal(matchRecipe('tap Definitely Not Here', { media: [], screen }), null);
+  assert.ok(matchRecipe('tap Chrome', { media: [], screen }), 'a real label is claimed');
+});
+
+test('editor: trims a clip, crops to 9:16, and pauses before export', async () => {
+  const device = new SimDevice(initialState());
+  const { events, ...result } = await session(device)('edit VID_1180 and make it 9:16, captions off');
+  assert.ok(result.ok, result.stopped);
+
+  const e = device.simState.editor;
+  assert.equal(e.mediaId, 'm5');
+  assert.equal(e.aspect, '9:16');
+  assert.ok(e.end > e.start, 'a real trim range');
+  assert.match(e.lastExport ?? '', /VID_1180\.mp4 9:16/);
+  assert.equal(device.simState.route, 'editor', 'export is the last thing, not a navigation');
+
+  const confirm = events.find((ev) => ev.type === 'confirm');
+  assert.ok(confirm, 'export is a commitment — it must be gated');
+  assert.match(confirm!.confirm!.detail, /Export/i);
+});
+
 /* ------------------------------------------------- guide mode & settings */
 
 test('guide mode points at the control and never touches the phone', async () => {

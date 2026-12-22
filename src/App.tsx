@@ -196,8 +196,10 @@ export default function App() {
       {voice.error && <div className="banner error">{voice.error}</div>}
       {!boot?.provider && boot && (
         <div className="banner info">
-          No model key yet — recipes still work offline. Add a free <strong>GEMINI_API_KEY</strong> in{' '}
-          <code>.env</code> to let Nick improvise anything. <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Get a free key ↗</a>
+          No model key yet — recipes still work offline. Paste a free key in{' '}
+          <button className="link" onClick={() => setPanel('settings')}>Settings → Connect a model</button>{' '}
+          to let Nick improvise anything.{' '}
+          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Get a Gemini key ↗</a>
         </div>
       )}
 

@@ -46,7 +46,7 @@ export const DEFAULT_SAFETY: SafetyConfig = {
     'com.icicibank',
     'com.hdfc',
   ],
-  commitWords: ['publish', 'post', 'share', 'send', 'upload', 'pay', 'buy', 'order', 'confirm', 'delete', 'call', 'follow', 'subscribe', 'accept', 'transfer'],
+  commitWords: ['publish', 'post', 'share', 'send', 'upload', 'pay', 'buy', 'order', 'confirm', 'delete', 'call', 'follow', 'subscribe', 'accept', 'transfer', 'export'],
   destructiveWords: ['delete', 'uninstall', 'reset', 'erase', 'remove account', 'log out of all'],
   confirmCommits: true,
   maxConfirms: 6,
@@ -89,7 +89,7 @@ export function gate(action: Action, screen: Screen, cfg: SafetyConfig, confirms
   // already standing on a terminal screen (composer, checkout, chat).
   const tokens = label.replace(/[^a-z\s]/g, ' ').trim().split(/\s+/).filter(Boolean);
   const first = tokens[0] ?? '';
-  const terminal = /compose|upload|confirm|checkout|pay|review|message|chat|call|send|publish/.test(screen.route);
+  const terminal = /compose|upload|confirm|checkout|pay|review|message|chat|call|send|publish|editor/.test(screen.route);
   const isCommit =
     (action.verb === 'tap' || action.verb === 'deep_link' || action.verb === 'key') &&
     cfg.commitWords.includes(first) &&

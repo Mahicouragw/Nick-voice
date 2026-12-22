@@ -16,9 +16,13 @@ import { matchRecipe, type RecipeContext } from './recipes.ts';
 import { resolveApp } from '../appmap.ts';
 import { screenDigest } from '../text.ts';
 
+export type Turn = { role: 'user' | 'agent'; text: string };
+
 export interface PlanContext {
   goal: string;
   screen: Screen;
+  /** what has already been said in this session, oldest first */
+  conversation?: Turn[];
   history: AuditEntry[];
   memory: string[];
   media: MediaFile[];
@@ -61,7 +65,7 @@ export class OfflinePlanner implements Planner {
   canRepair = false;
 
   async plan(ctx: PlanContext): Promise<Plan> {
-    const rc: RecipeContext = { media: ctx.media };
+    const rc: RecipeContext = { media: ctx.media, screen: ctx.screen };
     const hit = matchRecipe(ctx.goal, rc);
     if (hit) return hit;
 
@@ -170,7 +174,10 @@ RULES
    {"verb":"cancel","reason":"..."}.
 8. Never repeat an action that just failed. Change approach.
 9. If the user's preferences say to guide rather than act, prefer {"verb":"spotlight"}
-   steps with a short "text" explaining each control.`;
+   steps with a short "text" explaining each control.
+10. You are in a live session. A short follow-up ("go home", "next", "type hi",
+   "make it shorter") applies to the screen and the conversation above — resolve
+   "it"/"that" from there instead of starting the task over.`;
 
 export class LlmPlanner implements Planner {
   name: string;
@@ -186,7 +193,16 @@ export class LlmPlanner implements Planner {
       .join('\n');
     const mem = ctx.memory.length ? ctx.memory.slice(-8).map((m) => `  - ${m}`).join('\n') : '  (nothing yet)';
     const done = ctx.done?.length ? ctx.done.slice(-10).map((d) => `  ${d}`).join('\n') : '  (none)';
+    const convo = ctx.conversation?.length
+      ? ctx.conversation
+          .slice(-8)
+          .map((t) => `  ${t.role === 'user' ? 'USER' : 'NICK'}: ${t.text.slice(0, 200)}`)
+          .join('\n')
+      : '  (this is the first thing they said)';
     return [
+      `THIS SESSION SO FAR (oldest first — treat the new goal as a follow-up if it refers to "it", "that", "again"):`,
+      convo,
+      '',
       `GOAL: ${ctx.goal}`,
       '',
       'SCREEN:',

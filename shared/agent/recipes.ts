@@ -11,13 +11,29 @@
  * recipe step fails, the runner repairs with the model and (optionally) saves
  * the corrected trajectory back as a recipe.
  */
-import type { Action, MediaFile } from '../types.ts';
+import type { Action, MediaFile, Screen, UiNode } from '../types.ts';
 import { resolveApp } from '../appmap.ts';
 import type { Plan } from './planner.ts';
 
 export interface RecipeContext {
   media: MediaFile[];
   clipboard?: string;
+  /** the screen right now — follow-up commands are matched against it */
+  screen?: Screen;
+}
+
+/** Find a control on the current screen, preferring something touchable. */
+function onScreen(ctx: RecipeContext, pattern: RegExp, role?: UiNode['role']): UiNode | null {
+  if (!ctx.screen) return null;
+  const hits = ctx.screen.nodes.filter(
+    (n) => pattern.test(n.label) && (!role || n.role === role),
+  );
+  const touchable = hits.filter((n) => n.clickable || n.editable);
+  return (touchable.length ? touchable : hits)[0] ?? null;
+}
+
+function firstEditable(ctx: RecipeContext): UiNode | null {
+  return ctx.screen?.nodes.find((n) => n.editable) ?? null;
 }
 
 export interface Recipe {
@@ -280,7 +296,198 @@ export const RECIPES: Recipe[] = [
       };
     },
   },
+  {
+    id: 'video.edit',
+    title: 'Edit a clip in the editor',
+    build: (text, ctx) => {
+      const wants = /\b(edit|trim|cut|crop|shorten)\b/i.test(text) && /\b(video|clip|reel|footage|it|that)\b/i.test(text);
+      if (!wants) return null;
+      const clip = pickMedia(ctx, text, 'video');
+      if (!clip) return null;
+      const aspect = /\b(square|1:1|feed)\b/i.test(text)
+        ? '1:1'
+        : /\b(16:9|landscape|youtube|wide)\b/i.test(text)
+          ? '16:9'
+          : '9:16';
+      return {
+        say: `Opening ${clip.name} in the editor — ${aspect} crop, trimmed 1s in. I'll pause before the export.`,
+        source: 'recipe',
+        recipeId: 'video.edit',
+        steps: [
+          { verb: 'open_app', app: 'com.nick.editor' },
+          { verb: 'wait', ms: 200 },
+          { verb: 'tap', target: { label: clip.name } },
+          { verb: 'tap', target: { label: aspect } },
+          { verb: 'tap', target: { label: 'Start +1s' } },
+          { verb: 'tap', target: { label: 'End -1s' } },
+          { verb: 'tap', target: { label: 'Export' } },
+          { verb: 'tool', name: 'media_export', args: { ids: [clip.id], target: aspect === '9:16' ? 'reel-9x16' : aspect === '1:1' ? 'square-1x1' : 'wide-16x9' } },
+        ],
+      };
+    },
+  },
+  /* ------------------------------------------------------------------------
+   * FOLLOW-UPS
+   *
+   * These are what make a session feel live. After "open YouTube" you keep
+   * talking: go home, back, scroll, next, play, tap that, type this. They are
+   * deliberately last in the list so a precise recipe always wins, and each one
+   * validates against the screen in front of it — if the thing isn't there, the
+   * recipe declines and the planner (or the human) gets a turn instead of a
+   * blind tap.
+   * --------------------------------------------------------------------- */
+
+  {
+    id: 'follow.home',
+    title: 'Go to the home screen',
+    build: (text) => {
+      if (!/^(go\s+)?(to\s+the\s+)?home(\s+screen)?[.!]?$/i.test(text.trim())) return null;
+      return {
+        say: 'Going home.',
+        source: 'recipe',
+        recipeId: 'follow.home',
+        steps: [{ verb: 'key', key: 'home' }, { verb: 'look' }],
+      };
+    },
+  },
+  {
+    id: 'follow.back',
+    title: 'Go back one screen',
+    build: (text) => {
+      if (!/^(go\s+)?back[.!]?$/i.test(text.trim()) && !/^previous(\s+screen)?[.!]?$/i.test(text.trim())) return null;
+      return { say: 'Back.', source: 'recipe', recipeId: 'follow.back', steps: [{ verb: 'key', key: 'back' }, { verb: 'look' }] };
+    },
+  },
+  {
+    id: 'follow.scroll',
+    title: 'Scroll the current screen',
+    build: (text) => {
+      const m = text.match(/\bscroll\s+(up|down|left|right)\b/i) || text.match(/^(up|down)\b/i);
+      if (!m) return null;
+      const dir = m[1].toLowerCase();
+      const times = /(twice|two screens|more)/i.test(text) ? 2 : 1;
+      return {
+        say: `Scrolling ${dir}.`,
+        source: 'recipe',
+        recipeId: 'follow.scroll',
+        steps: Array.from({ length: times }, () => ({ verb: 'scroll', direction: dir as 'up' | 'down', amount: 400 } satisfies Action)),
+      };
+    },
+  },
+  {
+    id: 'follow.tap',
+    title: 'Tap a named control on this screen',
+    build: (text, ctx) => {
+      const quoted = text.match(/["“'‘]([^"”'’]{2,60})["”'’]/);
+      const bare =
+        text.match(/\b(?:tap|click|press|hit|select|choose)\s+(?:on\s+)?(?:the\s+)?(.{2,40}?)(?:\s+button|\s+option|\s+icon)?[.!]?$/i)?.[1] ??
+        text.match(/^(?:the\s+)?(.{2,40}?)\s+button[.!]?$/i)?.[1];
+      const label = (quoted?.[1] ?? bare ?? '').trim();
+      if (!label) return null;
+      // only claim it if the label is actually on screen — otherwise stay quiet
+      const node = onScreen(ctx, new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'));
+      if (!node) return null;
+      return {
+        say: `Tapping "${node.label}".`,
+        source: 'recipe',
+        recipeId: 'follow.tap',
+        steps: [{ verb: 'tap', target: { label: node.label } }, { verb: 'look' }],
+      };
+    },
+  },
+  {
+    id: 'follow.next',
+    title: 'Press Next / Done / Continue',
+    build: (text, ctx) => {
+      if (!/^(next|continue|done|ok|okay|proceed|forward)[.!]?$/i.test(text.trim())) return null;
+      const node = onScreen(ctx, /^(next|continue|done|ok|okay|proceed|forward)\b/i);
+      if (!node) return null;
+      return {
+        say: `Pressing "${node.label}".`,
+        source: 'recipe',
+        recipeId: 'follow.next',
+        steps: [{ verb: 'tap', target: { label: node.label } }, { verb: 'look' }],
+      };
+    },
+  },
+  {
+    id: 'follow.type',
+    title: 'Type text into the current field',
+    build: (text, ctx) => {
+      const quoted = text.match(/["“'‘]([^"”'’]{1,300})["”'’]/);
+      const m =
+        quoted ??
+        text.match(/\b(?:type|write|enter|put|say|add)\s+(?:the\s+)?(?:text\s+|words?\s+)?(.{1,300}?)(?:\s+in(?:to)?\s+(?:the\s+)?(?:caption|box|field|search|title|description))?[.!]?$/i);
+      if (!m) return null;
+      const value = (quoted ? quoted[1] : m[1]).trim();
+      if (!value) return null;
+      // A precise action name beats a guess: "type" alone means whatever field
+      // is focused, which is usually what a human means mid-flow.
+      const steps: Action[] = [];
+      const field = firstEditable(ctx);
+      if (field && !/focused|here|this field/i.test(text)) {
+        steps.push({ verb: 'tap', target: { label: field.label } });
+      }
+      steps.push({ verb: 'type', text: value });
+      steps.push({ verb: 'look' });
+      return { say: `Typing "${value}".`, source: 'recipe', recipeId: 'follow.type', steps };
+    },
+  },
+  {
+    id: 'follow.playPause',
+    title: 'Play or pause',
+    build: (text, ctx) => {
+      if (!/^(play|pause|resume|stop the video|unpause)[.!]?$/i.test(text.trim())) return null;
+      const node = onScreen(ctx, /play|pause|resume/i);
+      if (!node) return null;
+      return {
+        say: `Pressing "${node.label}".`,
+        source: 'recipe',
+        recipeId: 'follow.playPause',
+        steps: [{ verb: 'tap', target: { label: node.label } }, { verb: 'look' }],
+      };
+    },
+  },
+  {
+    id: 'follow.firstResult',
+    title: 'Open the first result / item',
+    build: (text, ctx) => {
+      if (!/\b(first|top)\s+(one|result|item|video|post|option)\b/i.test(text) && !/^open (the )?first\b/i.test(text)) return null;
+      const node = onScreen(ctx, /./, 'video') ?? onScreen(ctx, /./, 'item') ?? onScreen(ctx, /./, 'image');
+      if (!node) return null;
+      return {
+        say: `Opening "${node.label}".`,
+        source: 'recipe',
+        recipeId: 'follow.firstResult',
+        steps: [{ verb: 'tap', target: { label: node.label } }, { verb: 'look' }],
+      };
+    },
+  },
+  {
+    id: 'follow.searchHere',
+    title: 'Search inside the current app',
+    build: (text, ctx) => {
+      const m = text.match(/^search\s+(?:for\s+)?(.+)$/i);
+      if (!m) return null;
+      const q = m[1].replace(/\s+(?:here|in this app|on this screen)$/i, '').trim();
+      if (!q) return null;
+      const field = onScreen(ctx, /search/i);
+      if (!field) return null;
+      return {
+        say: `Searching for "${q}".`,
+        source: 'recipe',
+        recipeId: 'follow.searchHere',
+        steps: [
+          { verb: 'tap', target: { label: field.label } },
+          { verb: 'type', text: q },
+          { verb: 'key', key: 'enter' },
+          { verb: 'look' },
+        ],
+      };
+    },
+  },
 ];
+
 
 export function matchRecipe(text: string, ctx: RecipeContext): Plan | null {
   for (const r of RECIPES) {

@@ -90,16 +90,29 @@ class JsonStore implements Store {
 
 class SupabaseStore implements Store {
   kind = 'supabase';
+  /** sessions we have already upserted this process, so we don't re-write per row */
+  private known = new Set<string>();
   constructor(private url: string, private key: string) {}
 
-  private async post(table: string, body: unknown) {
+  /** nick_runs/nick_actions reference nick_sessions — create it or the write is lost. */
+  private async ensureSession(sessionId: string) {
+    if (this.known.has(sessionId)) return;
+    await this.post(
+      'nick_sessions',
+      { id: sessionId, label: 'browser session', device_mode: 'sim', last_seen_at: new Date().toISOString() },
+      'resolution=merge-duplicates',
+    );
+    this.known.add(sessionId);
+  }
+
+  private async post(table: string, body: unknown, prefer = 'return=minimal') {
     const res = await fetch(`${this.url}/rest/v1/${table}`, {
       method: 'POST',
       headers: {
         apikey: this.key,
         authorization: `Bearer ${this.key}`,
         'content-type': 'application/json',
-        prefer: 'return=minimal',
+        prefer,
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(8000),
@@ -108,16 +121,19 @@ class SupabaseStore implements Store {
   }
 
   async logRun(row: RunRow) {
+    await this.ensureSession(row.session_id);
     await this.post('nick_runs', row);
   }
   async logActions(sessionId: string, entries: AuditEntry[]) {
     if (!entries.length) return;
+    await this.ensureSession(sessionId);
     await this.post(
       'nick_actions',
       entries.map((e) => ({ session_id: sessionId, verb: e.verb, detail: e.detail, ok: e.ok, note: e.note, screen_hash: e.screenHash, at: new Date(e.at).toISOString() })),
     );
   }
   async remember(sessionId: string, text: string) {
+    await this.ensureSession(sessionId);
     await this.post('nick_memories', { session_id: sessionId, text });
   }
   async memories(sessionId: string) {
@@ -130,6 +146,7 @@ class SupabaseStore implements Store {
     return rows.map((r) => r.text).reverse();
   }
   async logPublish(row: PublishedRow) {
+    await this.ensureSession(row.session_id);
     await this.post('nick_publishes', row);
   }
 }

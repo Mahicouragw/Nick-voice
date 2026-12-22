@@ -43,6 +43,8 @@ export interface RunnerOptions {
   speed?: ActionSpeed;
   /** custom instructions, prepended to what the planner knows about you */
   instructions?: string;
+  /** the session transcript, so follow-ups resolve "it" and "that" */
+  conversation?: import('./planner.ts').Turn[];
   tools?: ToolRunner;
   safety?: SafetyConfig;
   onEvent?: (e: AgentEvent) => void;
@@ -115,6 +117,7 @@ export class AgentRunner {
     const instructions = (this.o.instructions ?? '').trim();
     const ctxBase: Omit<PlanContext, 'screen'> = {
       goal,
+      conversation: this.o.conversation ?? [],
       history: this.audit,
       memory: instructions ? [`USER PREFERENCES: ${instructions}`, ...(this.o.memory ?? [])] : this.o.memory ?? [],
       media: this.o.media?.() ?? [],
@@ -262,9 +265,10 @@ export class AgentRunner {
 
   private finish(ok: boolean, stopped?: string): RunResult {
     if (ok && !stopped) {
-      const last = this.audit[this.audit.length - 1];
+      // a trailing `look`/`wait` is bookkeeping, not the accomplishment
+      const meaningful = [...this.audit].reverse().find((a) => !['look', 'screenshot', 'wait', 'spotlight'].includes(a.verb));
       if (this.o.mode === 'guide') this.say('That is the whole path — your turn now.');
-      else if (last) this.say(`Done — ${last.note}.`);
+      else if (meaningful) this.say(`Done — ${meaningful.note}.`);
     }
     this.emit({
       type: 'done',

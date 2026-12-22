@@ -41,8 +41,14 @@ you need the bridge (step 4).
 
 ## 2. Add a free model key (optional but recommended)
 
-Keys live in `.env` on the **server**, never in the browser — a key in a bundle
-is a key you have given away. Copy `.env.example` to `.env` and add one line.
+**Fastest way: inside the app.** ⚙ Settings → Model → *Connect a model* → paste →
+**Save**. Nick calls the provider once to check the key, then stores it on the
+server (`.data/keys.json`, mode 600). Step-by-step for each provider, with links:
+[`API-KEYS.md`](API-KEYS.md).
+
+**For a deploy: environment variables.** Keys live in `.env` on the **server**,
+never in the browser — a key in a bundle is a key you have given away. Copy
+`.env.example` to `.env` and add one line.
 
 | Key | Where | Free tier | Vision |
 | --- | --- | --- | --- |
@@ -64,16 +70,24 @@ first, and the model is only asked when a screen is unfamiliar.
 
 Without it, runs, the action audit log and memories go to `.data/store.json`.
 
-1. Create a project, then run `supabase/migrations/0001_init.sql` in the SQL
-   editor (or `supabase db push`).
-2. Add to `.env`:
+**Already applied in your project** — the `nick_*` tables and the `nick_today`
+view exist, namespaced so they cannot collide with any other table there. You
+only need to paste two values:
+
+1. ⚙ Settings → Device → **Database** → paste the project URL and the
+   `nick_server` secret key (Supabase dashboard → Settings → API keys) → **Connect**.
+2. Or, for a deploy, put them in `.env`:
 
 ```bash
 SUPABASE_URL=https://<ref>.supabase.co
 SUPABASE_SERVICE_KEY=<service role key>   # server only — never ship this
 ```
 
-3. Restart. `GET /api/bootstrap` now reports `"store":"supabase"`.
+3. Restart (or just press Connect). `GET /api/storage` now reports `"kind":"supabase"`.
+
+The migration is `supabase/migrations/0002_isolated.sql` — re-runnable, and it
+never touches an object it did not create. RLS is on with **no anon policies**,
+so the public key can read nothing; only the server's secret key can.
 
 Tables: `nick_sessions`, `nick_runs`, `nick_actions`, `nick_memories`,
 `nick_publishes` — all row-level-secured, with a device-scoped policy sketch in
