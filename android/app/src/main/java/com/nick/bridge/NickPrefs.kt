@@ -29,6 +29,43 @@ object NickPrefs {
 
     fun isBaked(): Boolean = BuildConfig.DEFAULT_SERVER.isNotBlank()
 
+    /**
+     * If the URL has no token, ask the server for one.
+     *
+     * This is the difference between "paste a URL" and "paste a URL and then
+     * guess a 28-character secret": when the server is not owner-locked it will
+     * hand the pairing token to anyone who asks, so the app can fill it in.
+     */
+    fun discoverToken(wsUrl: String): String? {
+        val http = wsUrl.replaceFirst("wss://", "https://").replaceFirst("ws://", "http://")
+            .substringBefore("/bridge")
+            .trimEnd('/')
+        return try {
+            val client = okhttp3.OkHttpClient.Builder()
+                .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            val req = okhttp3.Request.Builder().url("$http/api/bridge/token").build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return null
+                val body = res.body?.string() ?: return null
+                Regex("\"token\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** The URL to actually connect to: baked token, typed token, or discovered. */
+    fun resolve(ctx: Context): String? {
+        val base = url(ctx) ?: return null
+        val withBaked = withToken(base)
+        if (withBaked.contains("token=")) return withBaked
+        val found = discoverToken(base) ?: return withBaked
+        val sep = if (withBaked.contains("?")) "&" else "?"
+        return withBaked + sep + "token=" + found
+    }
+
     /** Add the owner token if the URL does not already carry one. */
     fun withToken(url: String): String {
         val t = token() ?: return url

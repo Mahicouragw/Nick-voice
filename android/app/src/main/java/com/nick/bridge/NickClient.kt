@@ -61,7 +61,18 @@ class NickClient(
             override fun onFailure(ws: WebSocket, t: Throwable, r: Response?) {
                 connected = false
                 if (stopped) return
-                onState("offline")
+                // "offline" told nobody anything. The handshake status does:
+                // 401 means the token is wrong, 404 means the path is wrong, and
+                // neither of those is fixed by having a better wifi signal.
+                val code = r?.code ?: 0
+                val why = when {
+                    code == 401 -> "the server rejected the token (401) — paste the full URL from Settings → Setup"
+                    code == 404 -> "no /bridge on that host (404) — check the URL"
+                    code == 403 -> "forbidden (403)"
+                    code in 500..599 -> "the server failed on that request ($code)"
+                    else -> t.message ?: "could not reach the host"
+                }
+                onState("offline: $why")
                 main.postDelayed({ if (!stopped) connect() }, 4000) // reconnect, quietly
             }
 
