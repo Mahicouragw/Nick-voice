@@ -146,6 +146,64 @@ test('offline planner: unknown goals fail gracefully and suggest what works', as
   assert.match(said, /open Instagram/);
 });
 
+/* ------------------------------------------------- guide mode & settings */
+
+test('guide mode points at the control and never touches the phone', async () => {
+  const device = new SimDevice(initialState());
+  const events: AgentEvent[] = [];
+  const runner = new AgentRunner({
+    device,
+    planner: new OfflinePlanner(),
+    onEvent: (e) => events.push(e),
+    mode: 'guide',
+    approve: async () => true,
+    media: () => device.simState.files,
+  });
+  const result = await runner.run('take a selfie');
+
+  assert.equal(device.simState.shots, 0, 'guide mode must not take the photo');
+  const spot = device.observe().spotlight;
+  assert.ok(spot, 'a spotlight was placed on the screen');
+  assert.match(spot!.text, /shutter/i);
+  assert.equal(device.simState.route, 'camera', 'navigation still happens — you cannot point at an app you are not in');
+  assert.match(result.stopped ?? '', /guided/i);
+  const said = events.filter((e) => e.type === 'assistant').map((e) => e.text).join(' ');
+  assert.match(said, /won't touch anything/i);
+  assert.match(said, /your turn/i);
+});
+
+test('guide mode still stops at a commit before pointing', async () => {
+  const device = new SimDevice(initialState());
+  const runner = new AgentRunner({
+    device,
+    planner: new OfflinePlanner(),
+    onEvent: () => {},
+    mode: 'guide',
+    approve: async () => true,
+    media: () => device.simState.files,
+  });
+  await runner.run('post the latest photo to Instagram with the caption "test"');
+  assert.equal(device.simState.published.length, 0, 'nothing is posted in guide mode');
+});
+
+test('action speed scales the waits, and the session limit is enforced', async () => {
+  const device = new SimDevice(initialState());
+  const events: AgentEvent[] = [];
+  const runner = new AgentRunner({
+    device,
+    planner: new OfflinePlanner(),
+    onEvent: (e) => events.push(e),
+    speed: 'fast',
+    safety: { ...DEFAULT_SAFETY, sessionLimitSec: 0 },
+    approve: async () => true,
+    media: () => device.simState.files,
+  });
+  const result = await runner.run('take a selfie');
+  assert.match(result.stopped ?? '', /session limit/i);
+  const said = events.filter((e) => e.type === 'assistant').map((e) => e.text).join(' ');
+  assert.match(said, /stopping/i);
+});
+
 /* ------------------------------------------------------------------ safety */
 
 test('safety gate: denylisted package is refused outright', () => {

@@ -14,7 +14,7 @@ import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { SimDevice, initialState } from '../shared/device/simulator.ts';
-import { AgentRunner } from '../shared/agent/runner.ts';
+import { AgentRunner, type ActionSpeed, type AgentMode } from '../shared/agent/runner.ts';
 import { HybridPlanner, LlmPlanner, OfflinePlanner } from '../shared/agent/planner.ts';
 import { DEFAULT_SAFETY } from '../shared/agent/safety.ts';
 import { RECIPES } from '../shared/agent/recipes.ts';
@@ -46,7 +46,26 @@ interface Session {
   confirms: Map<string, (v: boolean) => void>;
   published: PublishedRow[];
   memories: string[];
+  settings: Settings;
 }
+
+interface Settings {
+  /** act, or point at the control and let you do it */
+  mode: AgentMode;
+  /** deliberate | balanced | fast — how quickly taps land */
+  speed: ActionSpeed;
+  /** custom instructions, the same idea as Skydive's, injected before planning */
+  instructions: string;
+  /** require a human yes before a post/send/pay */
+  confirmCommits: boolean;
+}
+
+const DEFAULT_SETTINGS: Settings = {
+  mode: 'do',
+  speed: 'balanced',
+  instructions: '',
+  confirmCommits: true,
+};
 
 const sessions = new Map<string, Session>();
 
@@ -64,7 +83,17 @@ function sessionFor(req: express.Request, res: express.Response): Session {
   if (!sid || !sessions.has(sid)) {
     sid = sid && sessions.has(sid) ? sid : randomUUID().slice(0, 12);
     const sim = new SimDevice(initialState());
-    sessions.set(sid, { id: sid, device: sim, sim, memory: [], running: false, confirms: new Map(), published: [], memories: [] });
+    sessions.set(sid, {
+      id: sid,
+      device: sim,
+      sim,
+      memory: [],
+      running: false,
+      confirms: new Map(),
+      published: [],
+      memories: [],
+      settings: { ...DEFAULT_SETTINGS },
+    });
     res.setHeader('set-cookie', `nick_sid=${sid}; Path=/; Max-Age=31536000; SameSite=Lax`);
   }
   return sessions.get(sid)!;
@@ -96,8 +125,9 @@ function bootstrap(s: Session) {
     published: s.published.slice(-10),
     recipes: RECIPES.map((r) => ({ id: r.id, title: r.title })),
     apps: APPS.map((a) => ({ label: a.label, package: a.package, keys: a.keys })),
+    settings: s.settings,
     safety: {
-      confirmCommits: DEFAULT_SAFETY.confirmCommits,
+      confirmCommits: s.settings.confirmCommits,
       maxSteps: DEFAULT_SAFETY.maxSteps,
       denied: DEFAULT_SAFETY.deniedPackages.length,
       sessionLimitSec: DEFAULT_SAFETY.sessionLimitSec,
@@ -192,7 +222,11 @@ app.post('/api/run', async (req, res) => {
     : undefined;
   const planner = new HybridPlanner(new OfflinePlanner(), model);
 
-  write({ type: 'meta', at: Date.now(), data: { planner: planner.name, model: provider?.model ?? null } });
+  write({
+    type: 'meta',
+    at: Date.now(),
+    data: { planner: planner.name, model: provider?.model ?? null, mode: s.settings.mode, speed: s.settings.speed },
+  });
   write({ type: 'screen', at: Date.now(), screen: s.device.observe() });
 
   const runner = new AgentRunner({
@@ -200,7 +234,10 @@ app.post('/api/run', async (req, res) => {
     planner,
     memory: s.memory,
     media: () => mediaOf(s),
-    safety: DEFAULT_SAFETY,
+    mode: s.settings.mode,
+    speed: s.settings.speed,
+    instructions: s.settings.instructions,
+    safety: { ...DEFAULT_SAFETY, confirmCommits: s.settings.confirmCommits },
     signal: s.abort.signal,
     onEvent: (e) => write(e),
     approve: (pending) =>
@@ -285,6 +322,16 @@ app.post('/api/confirm', (req, res) => {
   s.confirms.delete(id);
   resolve(!!approve);
   res.json({ ok: true });
+});
+
+app.post('/api/settings', (req, res) => {
+  const s = sessionFor(req, res);
+  const body = (req.body ?? {}) as Partial<Settings>;
+  if (body.mode === 'do' || body.mode === 'guide') s.settings.mode = body.mode;
+  if (body.speed === 'deliberate' || body.speed === 'balanced' || body.speed === 'fast') s.settings.speed = body.speed;
+  if (typeof body.instructions === 'string') s.settings.instructions = body.instructions.slice(0, 2000);
+  if (typeof body.confirmCommits === 'boolean') s.settings.confirmCommits = body.confirmCommits;
+  res.json({ ok: true, settings: s.settings });
 });
 
 app.post('/api/stop', (req, res) => {

@@ -5,12 +5,13 @@ Written as if you have one weekend a month and no budget.
 ## Already working
 
 * Agent loop, safety gate, approval pause, kill switch, audit log
+* Guide mode (point, don't touch), spotlight overlay, action speed, custom instructions
 * 8 recipes (Instagram post, YouTube upload/search/play, selfie, games, browse, open app)
 * Structure-first screen reading with a vision fallback hook
 * Live phone view, voice in, spoken replies, camera + screen-share "watch me"
 * Real web browsing, memory, publish dry-run
 * Device bridge protocol + Android source (accessibility + media projection)
-* 22 tests, no network required
+* 25 tests, no network required
 
 ## Next five, highest value first
 

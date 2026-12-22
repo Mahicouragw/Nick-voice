@@ -525,6 +525,7 @@ export function render(state: SimState): Screen {
     nodes,
     keyboard: state.focus !== null,
     banner: state.banner || undefined,
+    spotlight: state.spotlight,
   };
 }
 
@@ -549,7 +550,9 @@ export function contains(b: Bounds, p: { x: number; y: number }): boolean {
 }
 
 export function hashScreen(s: Screen): string {
-  const key = `${s.app}|${s.route}|${s.nodes.map((n) => `${n.role}:${n.label}${n.selected ? '*' : ''}`).join('|')}`;
+  // the spotlight counts: it is drawn on the screen and the human must see it
+  const spot = s.spotlight ? `@${Math.round(s.spotlight.x)},${Math.round(s.spotlight.y)}:${s.spotlight.text}` : '';
+  const key = `${s.app}|${s.route}|${s.banner ?? ''}|${spot}|${s.nodes.map((n) => `${n.role}:${n.label}${n.selected ? '*' : ''}`).join('|')}`;
   let h = 2166136261;
   for (let i = 0; i < key.length; i++) {
     h ^= key.charCodeAt(i);
@@ -613,6 +616,7 @@ export class SimDevice implements Device {
       switch (action.verb) {
         case 'tap':
         case 'long_press': {
+          this.s.spotlight = null;
           const node = resolveTarget(before, action.target);
           if (!node) {
             ok = false;
@@ -640,6 +644,7 @@ export class SimDevice implements Device {
           break;
         }
         case 'select': {
+          this.s.spotlight = null;
           const node = resolveTarget(before, action.target);
           if (!node) {
             ok = false;
@@ -745,7 +750,13 @@ export class SimDevice implements Device {
         case 'look':
         case 'spotlight': {
           if (action.verb === 'spotlight') {
-            const node = action.target ? resolveTarget(before, action.target) : null;
+            const t = action.target;
+            const node = t ? resolveTarget(before, t) : null;
+            if (t && 'x' in t) {
+              this.s.spotlight = { x: t.x, y: t.y, text: action.text ?? '' };
+              note = 'spotlighted a point';
+              break;
+            }
             this.s.spotlight = {
               x: node ? node.bounds.x + node.bounds.w / 2 : W / 2,
               y: node ? node.bounds.y + node.bounds.h / 2 : 200,

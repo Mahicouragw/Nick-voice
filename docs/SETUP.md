@@ -9,7 +9,7 @@ Everything below is optional except step 1. Nick runs with **no keys at all**.
 ```bash
 npm install
 npm run dev          # → http://localhost:5173
-npm test             # 22 tests, no network needed
+npm test             # 25 tests, no network needed
 ```
 
 Open the URL. You get a live phone, a console, voice, and a working agent. Try:

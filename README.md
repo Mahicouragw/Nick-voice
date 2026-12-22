@@ -22,27 +22,102 @@ you:  "post the latest photo to instagram with the caption 'goa 2026'"
   → tap "Share"                           ok  posted to Instagram
 ```
 
+## How to use it
+
+**1. Open it.** Run it locally (`npm run dev`) or open the deployed URL. You see
+three things: the phone on the left, the console on the right, a mic button.
+
+**2. Talk or type.** Tap **🎙 listen** and allow the microphone, or type in the box
+at the bottom. Voice is continuous — it keeps listening while Nick works, so you
+can interrupt mid-task with *"stop"* or add *"make the caption shorter"*.
+
+**3. Watch it work.** Every row in the console is one real step: the action, the
+result, and the screen it saw. *Show what Nick sees* reveals the exact node list
+the agent is reading.
+
+**4. Approve, once.** When Nick reaches a post / upload / send / pay, the run
+**freezes** and shows you the exact tap. Say *"yes"*, press **Allow once**, or
+ignore it — nothing happens without you. Declining stops the run where it stands.
+
+**5. Two ways to be helped.** Above the input:
+
+* **Do it** — Nick taps for you (default)
+* **Show me** — guide mode. Nick opens the right app, then puts a pulsing ring
+  around the next control and says *"your turn"*. It touches nothing. Tap it
+  yourself, and Nick points at the next step. This is Skydive's guide mode, and
+  it is the safest way to learn a flow.
+
+**Try these first:**
+
+```
+post the latest photo to Instagram with the caption "goa 2026"
+upload VID_1180 to YouTube titled Weekend in Goa, unlisted
+play lo-fi beats on YouTube
+take a selfie
+play tic tac toe
+```
+
+No account, no key, no card. When you want it to improvise on unfamiliar screens,
+add one free key (below) — everything above keeps working exactly the same.
+
+### What each control does
+
+| Control | What it does |
+| --- | --- |
+| 🎙 / ● listening | Continuous speech recognition (Chrome on Android is best) |
+| ◉ watch | Camera or screen-share, then *"what do you see?"* — needs a vision key |
+| ⚙ settings | Model, custom instructions, device pairing, safety, apps |
+| Do it / Show me | Act, or point and hand back to you |
+| speed | **Deliberate** (pauses so you can follow), **Balanced**, **Fast** |
+| Stop | Kill switch. Aborts *before* the next action, never mid-tap |
+
 ## Run it
 
 ```bash
 npm install
 npm run dev      # http://localhost:5173
-npm test         # 22 tests, no network, no key needed
+npm test         # 25 tests, no network, no key needed
 ```
-
-No account, no key, no card. Open the URL and talk to it.
 
 Then, when you want more:
 
 | Want | Do this | Cost |
 | --- | --- | --- |
+| A URL that survives this sandbox | deploy with the included Dockerfile — [`docs/DEPLOY.md`](docs/DEPLOY.md) | free tier |
 | Improvise on unfamiliar screens | add a free `GEMINI_API_KEY` (has vision) or `GROQ_API_KEY` | free |
 | Use it as an app on your phone | install the PWA over https → *Add to Home screen* | free |
-| Let it drive the real phone | build `android/` | free |
+| Let it drive the real phone | build `android/` — signed APK workflow included | free |
 | Keep the audit log | one SQL migration into Supabase | free tier |
 | Actually publish to YouTube / Instagram | OAuth credentials | free |
 
-Details: [`docs/SETUP.md`](docs/SETUP.md).
+Details: [`docs/SETUP.md`](docs/SETUP.md) · deploy: [`docs/DEPLOY.md`](docs/DEPLOY.md).
+
+### The signed APK
+
+`.github/workflows/android-apk.yml` builds the bridge and signs it with **the
+keystore that is already on your installed app** — it never generates a new key,
+because a new key cannot install over the old one.
+
+Run it from **Actions → Android APK → Run workflow**. Secret names vary by
+project, so the workflow accepts any of:
+
+| Purpose | Accepted secret names |
+| --- | --- |
+| keystore (base64) | `ANDROID_KEYSTORE_BASE64`, `KEYSTORE_BASE64`, `ANDROID_KEYSTORE`, `SIGNING_KEY_BASE64`, `SIGNIN_KEY_BASE64` |
+| store password | `ANDROID_KEYSTORE_PASSWORD`, `KEYSTORE_PASSWORD`, `STORE_PASSWORD` |
+| key alias | `ANDROID_KEY_ALIAS`, `KEY_ALIAS` |
+| key password | `ANDROID_KEY_PASSWORD`, `KEY_PASSWORD` (falls back to the store password) |
+
+It prints which secret name matched and the certificate fingerprint, so you can
+confirm it is the same key as your previous APK. `applicationId` and `versionCode`
+are workflow inputs — set `applicationId` to whatever your installed APK uses,
+and bump `versionCode` above it, or Android will refuse the update.
+
+Base64 the keystore without wrapping:
+
+```bash
+base64 -w0 release.jks    # macOS: base64 -i release.jks | tr -d '\n'
+```
 
 ## Why it can work on a phone at all
 
@@ -102,7 +177,7 @@ src/               the console: live phone, voice, camera, approvals
 android/           Kotlin bridge: accessibility service + MediaProjection
 supabase/          schema for runs, audit trail, memory, publishes
 docs/              ARCHITECTURE · SETUP · ROADMAP
-tests/             22 tests driving the real loop
+tests/             25 tests driving the real loop
 ```
 
 ## Honest status

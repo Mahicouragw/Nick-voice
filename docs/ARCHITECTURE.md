@@ -208,11 +208,36 @@ be smart about it.**
 
 ---
 
+## 5b. Guide mode is a transform, not a feature
+
+Skydive can teach instead of do. Nick gets that for free, because actions are a
+stream through one function:
+
+```
+mode === 'guide'  →  every mutating verb becomes {verb:"spotlight", target, text}
+                  →  the plan runs until the first real action, then hands back
+```
+
+Consequences worth noting:
+
+* It works for **every recipe and every model**, including ones written later.
+  No prompt branch, no second code path to maintain.
+* Navigation (`open_app`, `deep_link`) still executes — you cannot point at a
+  control in an app that isn't open. The first *in-app* action is where it stops.
+* The safety gate runs **before** the transform, so guide mode is strictly safer:
+  it cannot post, by construction.
+* `spotlight` is in the screen hash, so the ring is delivered to the UI as a
+  screen change. (That was a real bug found by running it: the ring existed in
+  state but never reached the browser.)
+
+That is the payoff of keeping the verb list small and the loop serial: new
+behaviours are compositions, not features.
+
 ## 6. What is real in this repository
 
 | Piece | Status |
 | --- | --- |
-| Agent loop, safety gate, recipes, app map, protocol | Real, unit-tested (22 tests) |
+| Agent loop, safety gate, recipes, app map, protocol | Real, unit-tested (25 tests) |
 | Phone simulator (`shared/device/simulator.ts`) | Real state machine, not a mock — it is a device *implementation* |
 | Web UI, voice, camera, screen share, approvals | Real, runs in your browser |
 | Server: streaming runs, browse, memory, media, publish | Real (browse needs outbound network) |

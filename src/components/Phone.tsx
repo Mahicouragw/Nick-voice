@@ -102,6 +102,17 @@ export function Phone({
                 </div>
               );
             })}
+            {screen?.spotlight && (
+              <div
+                className="spot"
+                style={{ left: screen.spotlight.x, top: screen.spotlight.y }}
+                aria-hidden
+              >
+                <span className="spot-ring" />
+                <span className="spot-dot" />
+                {screen.spotlight.text && <span className="spot-text">{screen.spotlight.text}</span>}
+              </div>
+            )}
             {screen?.keyboard && <div className="phone-keyboard" aria-hidden />}
             {screen?.banner && <div className="phone-toast">{screen.banner}</div>}
           </div>

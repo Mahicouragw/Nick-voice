@@ -3,7 +3,16 @@ import { Phone } from './components/Phone.tsx';
 import { Trace } from './components/Trace.tsx';
 import { SettingsPanel } from './components/Settings.tsx';
 import { CameraPanel } from './components/CameraPanel.tsx';
-import { bootstrap, confirm as confirmAction, resetDevice, stopRun, streamRun, useDevice, type StreamEvent } from './api.ts';
+import {
+  bootstrap,
+  confirm as confirmAction,
+  resetDevice,
+  saveSettings,
+  stopRun,
+  streamRun,
+  useDevice,
+  type StreamEvent,
+} from './api.ts';
 import { useVoice } from './useVoice.ts';
 import { screenDigest } from '../shared/text.ts';
 import { isStopPhrase } from '../shared/agent/safety.ts';
@@ -20,6 +29,7 @@ export default function App() {
   const [draft, setDraft] = useState('');
   const [panel, setPanel] = useState<'none' | 'settings' | 'camera'>('none');
   const [showDigest, setShowDigest] = useState(false);
+  const [settings, setSettings] = useState<any>({ mode: 'do', speed: 'balanced', instructions: '', confirmCommits: true });
   const abortRef = useRef<AbortController | null>(null);
   const runningRef = useRef(false);
   runningRef.current = running;
@@ -117,9 +127,23 @@ export default function App() {
       .then((b) => {
         setBoot(b);
         setScreen(b.screen);
+        if (b.settings) setSettings(b.settings);
       })
       .catch((err) => push({ type: 'error', text: String(err), at: Date.now() }));
   }, [push]);
+
+  const patchSettings = useCallback(
+    async (patch: Record<string, unknown>) => {
+      setSettings((prev: any) => ({ ...prev, ...patch }));
+      try {
+        const saved = await saveSettings(patch);
+        setSettings(saved);
+      } catch (err) {
+        push({ type: 'error', text: (err as Error).message, at: Date.now() });
+      }
+    },
+    [push],
+  );
 
   const onUseDevice = async (mode: 'sim' | 'bridge') => {
     try {
@@ -228,6 +252,38 @@ export default function App() {
                 </button>
               )}
             </div>
+            <div className="modes">
+              <div className="seg" role="group" aria-label="Agent mode">
+                <button
+                  type="button"
+                  className={settings.mode === 'do' ? 'on' : ''}
+                  onClick={() => void patchSettings({ mode: 'do' })}
+                  title="Nick taps for you"
+                >
+                  Do it
+                </button>
+                <button
+                  type="button"
+                  className={settings.mode === 'guide' ? 'on' : ''}
+                  onClick={() => void patchSettings({ mode: 'guide' })}
+                  title="Nick points at the next control and you tap it"
+                >
+                  Show me
+                </button>
+              </div>
+              <label className="speed">
+                <span className="muted tiny">speed</span>
+                <select
+                  value={settings.speed}
+                  onChange={(e) => void patchSettings({ speed: e.target.value })}
+                  aria-label="Action speed"
+                >
+                  <option value="deliberate">Deliberate</option>
+                  <option value="balanced">Balanced</option>
+                  <option value="fast">Fast</option>
+                </select>
+              </label>
+            </div>
             <div className="chips">
               {(boot?.examples ?? []).slice(0, 4).map((ex: string) => (
                 <button
@@ -275,6 +331,8 @@ export default function App() {
           onClose={() => setPanel('none')}
           onReset={onReset}
           onUseDevice={onUseDevice}
+          settings={settings}
+          onSettings={patchSettings}
           speaking={voice.speaking}
           setSpeaking={voice.setSpeaking}
         />

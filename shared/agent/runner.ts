@@ -26,9 +26,23 @@ export interface ToolResult {
 
 export type ToolRunner = (name: string, args: Record<string, unknown>, screen: Screen) => Promise<ToolResult>;
 
+export type AgentMode = 'do' | 'guide';
+export type ActionSpeed = 'deliberate' | 'balanced' | 'fast';
+
 export interface RunnerOptions {
   device: Device;
   planner: Planner;
+  /**
+   * 'do' acts. 'guide' turns every mutating action into a spotlight — same plan,
+   * same screens, but it points at the control instead of touching it. This is
+   * Skydive's "guide me through it" mode, and because it is a transform on the
+   * action stream it works for every recipe and every model, forever.
+   */
+  mode?: AgentMode;
+  /** how fast taps land: deliberate adds a beat so you can follow along */
+  speed?: ActionSpeed;
+  /** custom instructions, prepended to what the planner knows about you */
+  instructions?: string;
   tools?: ToolRunner;
   safety?: SafetyConfig;
   onEvent?: (e: AgentEvent) => void;
@@ -76,13 +90,33 @@ export class AgentRunner {
     return { ...DEFAULT_SAFETY, ...(this.o.safety ?? {}) };
   }
 
+  private get speedFactor(): number {
+    return this.o.speed === 'fast' ? 0.4 : this.o.speed === 'deliberate' ? 2 : 1;
+  }
+
+  private static readonly MUTATING = new Set(['tap', 'long_press', 'select', 'type', 'clear', 'swipe', 'scroll', 'key']);
+
+  /** In guide mode, anything that would change the phone becomes a pointer. */
+  private asGuide(action: Action): Action {
+    if (this.o.mode !== 'guide') return action;
+    if (!AgentRunner.MUTATING.has(action.verb)) return action;
+    const target = 'target' in action ? action.target : undefined;
+    return {
+      verb: 'spotlight',
+      target,
+      text: action.verb === 'open_app' ? `open ${action.app}` : `you'd ${describeAction(action)}`,
+    };
+  }
+
   async run(goal: string): Promise<RunResult> {
     const safety = this.safety;
     const maxSteps = this.o.maxSteps ?? safety.maxSteps;
+    const startedAt = Date.now();
+    const instructions = (this.o.instructions ?? '').trim();
     const ctxBase: Omit<PlanContext, 'screen'> = {
       goal,
       history: this.audit,
-      memory: this.o.memory ?? [],
+      memory: instructions ? [`USER PREFERENCES: ${instructions}`, ...(this.o.memory ?? [])] : this.o.memory ?? [],
       media: this.o.media?.() ?? [],
       done: [],
     };
@@ -90,7 +124,11 @@ export class AgentRunner {
     this.emit({ type: 'user', text: goal, at: Date.now() });
 
     let plan = await this.o.planner.plan({ ...ctxBase, screen: this.screen });
-    this.say(plan.say);
+    if (this.o.mode === 'guide' && plan.steps.length) {
+      this.say(`Showing you — I won't touch anything. ${plan.say}`);
+    } else {
+      this.say(plan.say);
+    }
     let queue: Action[] = [...plan.steps];
 
     if (!queue.length) {
@@ -103,8 +141,12 @@ export class AgentRunner {
     while (queue.length) {
       if (this.o.signal?.aborted) return this.finish(false, 'stopped by user');
       if (this.steps >= maxSteps) return this.finish(false, `hit the ${maxSteps}-step safety cap`);
+      if ((Date.now() - startedAt) / 1000 > safety.sessionLimitSec) {
+        this.say(`I've been on for ${Math.round(safety.sessionLimitSec / 60)} minutes, so I'm stopping — like Skydive, a session ends on its own.`);
+        return this.finish(false, 'session limit reached');
+      }
 
-      const action = queue.shift()!;
+      let action = queue.shift()!;
 
       // ---- verbs the runtime owns, not the device -------------------------
       if (action.verb === 'say') {
@@ -133,6 +175,14 @@ export class AgentRunner {
           failures++;
         }
         continue;
+      }
+
+      // ---- guide mode: point instead of act -------------------------------
+      const rawAction = action;
+      action = this.asGuide(action);
+      const guided = this.o.mode === 'guide' && rawAction !== action;
+      if (action.verb === 'wait') {
+        action = { ...action, ms: Math.min(Math.round(action.ms * this.speedFactor), 5000) };
       }
 
       // ---- safety gate ----------------------------------------------------
@@ -186,6 +236,13 @@ export class AgentRunner {
           return this.finish(false, `could not continue: ${res.note}`);
         }
       }
+      if (this.o.speed === 'deliberate') await new Promise((r) => setTimeout(r, 420));
+
+      // One pointer, then the human takes their turn — that is what "guide" means.
+      if (guided) {
+        this.say('Your turn — I am watching. Do that and I will point at the next step.');
+        return this.finish(true, 'guided one step');
+      }
       if (failures > 5) return this.finish(false, 'too many failed steps in a row');
     }
 
@@ -206,7 +263,8 @@ export class AgentRunner {
   private finish(ok: boolean, stopped?: string): RunResult {
     if (ok && !stopped) {
       const last = this.audit[this.audit.length - 1];
-      if (last) this.say(`Done — ${last.note}.`);
+      if (this.o.mode === 'guide') this.say('That is the whole path — your turn now.');
+      else if (last) this.say(`Done — ${last.note}.`);
     }
     this.emit({
       type: 'done',

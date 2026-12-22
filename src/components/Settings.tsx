@@ -10,6 +10,8 @@ export function SettingsPanel({
   onClose,
   onReset,
   onUseDevice,
+  settings,
+  onSettings,
   speaking,
   setSpeaking,
 }: {
@@ -17,6 +19,8 @@ export function SettingsPanel({
   onClose: () => void;
   onReset: () => void;
   onUseDevice: (mode: 'sim' | 'bridge') => void;
+  settings: any;
+  onSettings: (patch: Record<string, unknown>) => Promise<void> | void;
   speaking: boolean;
   setSpeaking: (v: boolean) => void;
 }) {
@@ -67,6 +71,32 @@ export function SettingsPanel({
                 <i />
               </button>
             </div>
+            <div className="kv">
+              <span>Pause before posting / sending / paying</span>
+              <button
+                className={`switch ${settings?.confirmCommits ? 'on' : ''}`}
+                onClick={() => void onSettings({ confirmCommits: !settings?.confirmCommits })}
+                title="Turning this off removes the approval card. Not recommended."
+              >
+                <i />
+              </button>
+            </div>
+
+            <h3>Custom instructions</h3>
+            <p className="muted small">
+              The same idea as Skydive's. Written once, applied to every session — it is prepended to what the
+              planner knows about you, and it never expires.
+            </p>
+            <textarea
+              className="instructions"
+              defaultValue={settings?.instructions ?? ''}
+              placeholder={'e.g. "Keep captions under 100 characters. Never post to stories. I am in India, so use en-IN spelling."'}
+              rows={4}
+              onBlur={(e) => void onSettings({ instructions: e.target.value })}
+            />
+            <p className="tiny muted">
+              Saved when you click away. Also editable over the API: <code>POST /api/settings</code>.
+            </p>
 
             <h3>Free keys — any one of these</h3>
             <p className="muted small">

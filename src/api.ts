@@ -65,6 +65,17 @@ export async function stopRun() {
   await fetch('/api/stop', { method: 'POST' });
 }
 
+export async function saveSettings(patch: Record<string, unknown>) {
+  const res = await fetch('/api/settings', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error ?? 'could not save settings');
+  return data.settings;
+}
+
 export async function useDevice(mode: 'sim' | 'bridge') {
   const res = await fetch('/api/device', {
     method: 'POST',

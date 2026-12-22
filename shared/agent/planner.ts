@@ -168,7 +168,9 @@ RULES
 6. When the goal is achieved, emit a final {"say": ...} and no steps.
 7. If the task is impossible on this screen, say so plainly in "say" and emit
    {"verb":"cancel","reason":"..."}.
-8. Never repeat an action that just failed. Change approach.`;
+8. Never repeat an action that just failed. Change approach.
+9. If the user's preferences say to guide rather than act, prefer {"verb":"spotlight"}
+   steps with a short "text" explaining each control.`;
 
 export class LlmPlanner implements Planner {
   name: string;

@@ -58,6 +58,12 @@ export interface Screen {
   keyboard?: boolean;
   /** anything the agent should know but can't see, e.g. a toast */
   banner?: string;
+  /**
+   * Skydive draws on your screen instead of acting. On a phone the same idea is
+   * a spotlight: a ring around one control plus a line of text. It is how guide
+   * mode teaches without touching anything.
+   */
+  spotlight?: { x: number; y: number; text: string } | null;
 }
 
 export type Target =
