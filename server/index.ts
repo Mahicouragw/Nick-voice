@@ -49,7 +49,8 @@ const currentProvider = () => detectProvider(providerEnv());
 let liveSession: string | null = null;
 
 const bridge = await bridgeToken();
-const hub = createBridgeHub(bridge.token, { activeSession: () => liveSession });
+// an empty token means the bridge is open, which is the default on purpose
+const hub = createBridgeHub(bridge.token || undefined, { activeSession: () => liveSession });
 
 /** When the phone arrives, it becomes the device — no button to remember. */
 hub.onAttach((sessionId, device) => {
@@ -178,15 +179,13 @@ function bootstrap(s: Session) {
     device: isBridge(s) ? { mode: 'bridge', label: (s.device as BridgeDevice).label } : { mode: 'sim', label: 'Android simulator' },
     // always a stable URL now: the phone authenticates with the token, so the
     // string no longer contains a per-browser session id
-    bridgePath: '/bridge?token=<bridge-token>',
+    bridgePath: bridge.token ? `/bridge?token=${ownerOpen ? bridge.token : '<bridge-token>'}` : '/bridge',
     bridge: {
       connected: hub.count(),
       label: hub.label(),
-      requiresToken: true,
+      requiresToken: !!bridge.token,
       tokenSource: bridge.source,
-      // revealed only while the server is unlocked (no NICK_OWNER_TOKEN); once
-      // locked, the UI fetches it with the owner token instead
-      token: ownerOpen ? bridge.token : null,
+      token: ownerOpen ? bridge.token || null : null,
     },
     quota: { modelRuns: s.modelRuns, cap: DAILY_MODEL_RUNS },
     owner: { locked: !ownerOpen },
@@ -475,9 +474,10 @@ app.get('/api/bridge/token', (req, res) => {
   if (!requireOwner(req, res)) return;
   res.json({
     token: bridge.token,
+    open: !bridge.token,
     source: bridge.source,
     serverUrl: `${req.protocol}://${req.get('host')}`,
-    path: `/bridge?token=${bridge.token}`,
+    path: bridge.token ? `/bridge?token=${bridge.token}` : '/bridge',
     workflow: 'https://github.com/Mahicouragw/Nick-voice/actions/workflows/android-apk.yml',
   });
 });
@@ -675,6 +675,9 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`  store: ${store.kind}`);
   // Printed on purpose: the host's log is the one place an owner can always read
   // it, even if the web UI is stale or the server is owner-locked.
-  console.log(`  bridge token (${bridge.source}): ${bridge.token}`);
-  console.log(`  phone URL: wss://<this-host>/bridge?token=${bridge.token}`);
+  console.log(
+    bridge.token
+      ? `  bridge: locked (token from ${bridge.source})`
+      : '  bridge: open — no token needed, the device URL is just wss://<this-host>/bridge',
+  );
 });

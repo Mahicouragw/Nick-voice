@@ -216,12 +216,14 @@ export function SettingsPanel({
                 <div className="pairstep">
                   <span className="tiny">Box 2 — <code>bridge_token</code></span>
                   <code style={{ wordBreak: 'break-all' }}>
-                    {pairing?.token ??
-                      (pairingWhy === 'locked'
-                        ? 'locked — type the owner token below'
-                        : pairingWhy === 'stale'
-                          ? 'this deploy is older than this page — redeploy'
-                          : '…')}
+                    {pairing?.token ||
+                      (!boot?.bridge?.requiresToken
+                        ? 'not needed — your server is open'
+                        : pairingWhy === 'locked'
+                          ? 'locked — type the owner token below'
+                          : pairingWhy === 'stale'
+                            ? 'this deploy is older than this page — redeploy'
+                            : '…')}
                   </code>
                   {pairing?.token && (
                     <button className="ghost" onClick={() => copy('tok', pairing.token)}>
@@ -245,8 +247,17 @@ export function SettingsPanel({
                   </p>
                 )}
                 <p className="tiny muted">
-                  You do not invent these. The server generates the token ({pairing?.source ?? 'env'}) and it
-                  survives restarts, so a phone built last week still connects. Paste both into{' '}
+                  {boot?.bridge?.requiresToken ? (
+                    <>
+                      The server is locked, so the build needs that token too. It survives restarts, so a
+                      phone built last week still connects. Paste both into{' '}
+                    </>
+                  ) : (
+                    <>
+                      Your server needs no token, so leave Box 2 empty — the APK will connect with just the
+                      URL. Paste Box 1 into{' '}
+                    </>
+                  )}{' '}
                   <a href="https://github.com/Mahicouragw/Nick-voice/actions/workflows/android-apk.yml" target="_blank" rel="noreferrer">
                     Actions → Android APK → Run workflow ↗
                   </a>{' '}

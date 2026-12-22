@@ -104,6 +104,16 @@ jobs:
           echo "Restored existing key from secret: $NAME"
           keytool -list -keystore "$RUNNER_TEMP/ks/nick.jks" -storepass "$PASS" | sed -n '2,4p'
 
+      # The debug key is created fresh on every runner, so yesterday's test build
+      # cannot be updated by today's ("package appears to be invalid"). One cached
+      # debug key fixes that for every test build from here on.
+      - name: Keep the debug key stable across builds
+        if: steps.key.outputs.signed != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: nick-debug-keystore-${{ github.repository }}
+
       # We have never compiled this Kotlin in the authoring environment, so this
       # step is also the first real compile. Fix errors here, not on your phone.
       - name: Assemble (release if signed, otherwise a debug test build)
