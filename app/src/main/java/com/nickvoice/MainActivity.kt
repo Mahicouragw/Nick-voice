@@ -47,7 +47,7 @@ class MainActivity : ComponentActivity() {
     private var release: VerifiedRelease? = null
     private var verified: VerifiedApk? = null
     private lateinit var speech: SpeechAdapters
-    private val updater by lazy { CacheApkUpdater(applicationContext, setOf(BuildConfig.UPDATE_HOST)) }
+    private val updater by lazy { CacheApkUpdater(applicationContext, setOf(BuildConfig.UPDATE_HOST), preview = BuildConfig.PREVIEW_UPDATES) }
     private val microphone = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) speech.listen(language) else message = "Microphone permission denied; use text."
     }
@@ -190,7 +190,7 @@ class MainActivity : ComponentActivity() {
             updateState = UpdateState.Checking
             release = null
             try {
-                val r = ReleaseMetadataClient(applicationContext, BuildConfig.UPDATE_HOST, BuildConfig.UPDATE_PUBLIC_KEY).fetch(BuildConfig.UPDATE_METADATA_URL)
+                val r = ReleaseMetadataClient(applicationContext, BuildConfig.UPDATE_HOST, BuildConfig.UPDATE_PUBLIC_KEY, BuildConfig.PREVIEW_UPDATES, BuildConfig.PREVIEW_CERT_SHA256).fetch(BuildConfig.UPDATE_METADATA_URL)
                 release = r; updateState = UpdateState.Available(r.versionName, r.changelog)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { updateState = UpdateState.Error(e.message ?: "Update check failed") }

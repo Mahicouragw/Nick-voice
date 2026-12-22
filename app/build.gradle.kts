@@ -12,8 +12,12 @@ android {
         applicationId = "com.nickvoice"
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = providers.environmentVariable("NICK_BUILD_VERSION_CODE").orNull?.toIntOrNull()?.also {
+            require(it in 2..2_100_000_000) { "Invalid build version code" }
+        } ?: 1
+        versionName = "1.0.$versionCode"
+        buildConfigField("boolean", "PREVIEW_UPDATES", (providers.environmentVariable("NICK_PREVIEW_UPDATES").orNull == "true").toString())
+        buildConfigField("String", "PREVIEW_CERT_SHA256", "\"" + rootProject.file("app/signing-certificate.sha256").readText().trim() + "\"")
         // Empty values disable updates. Inject trusted configuration from the release pipeline.
         buildConfigField("String", "UPDATE_METADATA_URL", quotedConfig("NICK_UPDATE_METADATA_URL"))
         buildConfigField("String", "UPDATE_HOST", quotedConfig("NICK_UPDATE_HOST"))

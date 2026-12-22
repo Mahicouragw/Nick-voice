@@ -12,11 +12,14 @@ import javax.net.ssl.HttpsURLConnection
 /** Envelope: {"payload":"base64(UTF-8 JSON)","signature":"base64(RSA-SHA256 signature of payload bytes)"}.
  * Payload: packageName, versionCode, versionName, sha256, apkUrl, expiresAt (epoch seconds), sequence.
  * Public key is a trusted X.509 DER RSA public key, provisioned in the signed application build. */
-class ReleaseMetadataClient(private val context: Context, private val host: String, private val publicKey: String) {
+class ReleaseMetadataClient(private val context: Context, private val host: String, private val publicKey: String,
+                            private val preview: Boolean = false, private val previewCertPin: String = "") {
     suspend fun fetch(urlText: String): VerifiedRelease = withContext(Dispatchers.IO) {
-        require(host.isNotBlank() && publicKey.isNotBlank()) { "Updates are not configured" }
-        val url = URL(urlText)
-        require(url.protocol == "https" && url.userInfo == null && (url.port == -1 || url.port == 443) && url.host.equals(host, true))
+        require(preview || (host.isNotBlank() && publicKey.isNotBlank())) { "Updates are not configured" }
+        val endpoint = if (preview) "https://api.github.com/repos/Mahicouragw/Nick-voice/releases/tags/nick-voice-preview-channel" else urlText
+        val url = URL(endpoint)
+        require(url.protocol == "https" && url.userInfo == null && (url.port == -1 || url.port == 443) &&
+            url.host.equals(if (preview) "api.github.com" else host, true))
         val connection = url.openConnection() as HttpsURLConnection
         try {
             connection.instanceFollowRedirects = false
@@ -34,10 +37,12 @@ class ReleaseMetadataClient(private val context: Context, private val host: Stri
                 }
                 output.toByteArray()
             }
-            val envelope = JSONObject(String(bytes, Charsets.UTF_8))
+            val response = JSONObject(String(bytes, Charsets.UTF_8))
+            val envelope = if (preview) JSONObject(response.getString("body")) else response
             val payload = Base64.decode(envelope.getString("payload"), Base64.NO_WRAP)
             val sig = Base64.decode(envelope.getString("signature"), Base64.NO_WRAP)
-            require(UpdateSecurity.verifyMetadataSignature(payload, sig, Base64.decode(publicKey, Base64.NO_WRAP))) { "Invalid release signature" }
+            val trustedKey = if (preview) previewPublicKey() else Base64.decode(publicKey, Base64.NO_WRAP)
+            require(UpdateSecurity.verifyMetadataSignature(payload, sig, trustedKey)) { "Invalid release signature" }
             val obj = JSONObject(String(payload, Charsets.UTF_8))
             require(obj.getString("packageName") == context.packageName)
             val version = obj.getLong("versionCode")
@@ -58,11 +63,24 @@ class ReleaseMetadataClient(private val context: Context, private val host: Stri
                 val notes = obj.optString("changelog", "")
                 require(name.isNotBlank() && name.length <= 100 && notes.length <= 5000 && sha.matches(Regex("[0-9a-fA-F]{64}")))
                 val apk = URL(apkUrl)
-                require(apk.protocol == "https" && apk.userInfo == null && (apk.port == -1 || apk.port == 443) && apk.host.equals(host, true))
+                require(if (preview) UpdateSecurity.validPreviewApkUrl(apkUrl)
+                    else apk.protocol == "https" && apk.userInfo == null && (apk.port == -1 || apk.port == 443) && apk.host.equals(host, true))
                 check(preferences.edit().putLong("sequence", sequence).putString("digest", hash).commit())
                 VerifiedRelease(version, name, sha, notes, apkUrl, expires)
             }
         } finally { connection.disconnect() }
+    }
+    private fun previewPublicKey(): ByteArray {
+        @Suppress("DEPRECATION")
+        val info = context.packageManager.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+        val signing = requireNotNull(info.signingInfo)
+        require(!signing.hasMultipleSigners())
+        val certs = requireNotNull(signing.signingCertificateHistory)
+        require(certs.size == 1)
+        val bytes = certs.single().toByteArray()
+        require(UpdateSecurity.matchesSha256(bytes, previewCertPin)) { "Preview signing certificate mismatch" }
+        return java.security.cert.CertificateFactory.getInstance("X.509")
+            .generateCertificate(bytes.inputStream()).publicKey.encoded
     }
     companion object { private val lock = Any() }
 }

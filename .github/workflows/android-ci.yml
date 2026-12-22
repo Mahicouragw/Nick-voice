@@ -19,6 +19,16 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - name: Configure versioned preview updates
+        if: github.event_name == 'push' && github.repository == 'Mahicouragw/Nick-voice' && github.ref == 'refs/heads/arena/fd163909-nick-voice'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" -ge 1 && test "$GITHUB_RUN_ATTEMPT" -le 99
+          version=$((GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))
+          test "$version" -ge 2 && test "$version" -le 2100000000
+          echo "NICK_BUILD_VERSION_CODE=$version" >> "$GITHUB_ENV"
+          echo 'NICK_PREVIEW_UPDATES=true' >> "$GITHUB_ENV"
       - name: Unit tests and debug APK
         shell: bash
         run: |
@@ -66,7 +76,10 @@ jobs:
 
   publish-debug-apk:
     # Opt-in per push; never publish pull requests or an untested build.
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-debug-apk]')
+    if: github.event_name == 'push' && github.repository == 'Mahicouragw/Nick-voice' && github.ref == 'refs/heads/arena/fd163909-nick-voice' && contains(github.event.head_commit.message, '[publish-debug-apk]')
+    concurrency:
+      group: nick-voice-preview-channel
+      cancel-in-progress: false
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -137,6 +150,23 @@ jobs:
             exit 1
           fi
           sha256sum nick-voice-debug.apk
+          # The preview metadata is signed with the same protected preview identity as the APK.
+          # The private key exists only in the protected temporary directory, removed by the trap.
+          openssl pkcs12 -in "$work/signing.p12" -passin "file:$work/password" -nocerts -nodes -out "$work/private.pem" 2>/dev/null
+          openssl pkcs12 -in "$work/signing.p12" -passin "file:$work/password" -clcerts -nokeys -out "$work/cert.pem" 2>/dev/null
+          cert_pin="$(openssl x509 -in "$work/cert.pem" -outform der | sha256sum | cut -d' ' -f1)"
+          test "$cert_pin" = "$pin"
+          openssl x509 -in "$work/cert.pem" -pubkey -noout > "$work/public.pem"
+          export PREVIEW_VERSION="$((GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))"
+          aapt="${ANDROID_HOME}/build-tools/35.0.0/aapt"
+          badging="$($aapt dump badging nick-voice-debug.apk | sed -n '1p')"
+          [[ "$badging" == "package: name='com.nickvoice' versionCode='${PREVIEW_VERSION}' "* ]] || {
+            echo '::error::APK package or version differs from preview metadata.'; exit 1;
+          }
+          python3 -c 'import hashlib,json,os,time; v=int(os.environ["PREVIEW_VERSION"]); assert 2 <= v <= 2100000000; assert 1 <= int(os.environ["GITHUB_RUN_ATTEMPT"]) <= 99; tag="debug-"+os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"]; d={"packageName":"com.nickvoice","versionCode":v,"versionName":"1.0."+str(v),"sha256":hashlib.sha256(open("nick-voice-debug.apk","rb").read()).hexdigest(),"apkUrl":"https://github.com/Mahicouragw/Nick-voice/releases/download/"+tag+"/nick-voice-debug.apk","expiresAt":int(time.time())+90*86400,"sequence":v,"changelog":"Nick Voice signed preview update."}; open(os.environ["SIGNING_WORK"]+"/payload.json","wb").write(json.dumps(d,separators=(",",":"),ensure_ascii=True).encode())'
+          openssl dgst -sha256 -sign "$work/private.pem" -out "$work/signature" "$work/payload.json" 2>/dev/null
+          openssl dgst -sha256 -verify "$work/public.pem" -signature "$work/signature" "$work/payload.json" >/dev/null
+          python3 -c 'import base64,json,os,pathlib; p=pathlib.Path(os.environ["SIGNING_WORK"]); b=lambda n:base64.b64encode((p/n).read_bytes()).decode(); pathlib.Path("preview-metadata.json").write_text(json.dumps({"payload":b("payload.json"),"signature":b("signature")},separators=(",",":")))'
       - name: Attest the signed APK
         uses: actions/attest-build-provenance@v3
         with:
@@ -153,10 +183,24 @@ jobs:
             --title "Nick Voice debug build ${GITHUB_RUN_ID}" \
             --prerelease --latest=false \
             --notes "Debug test build from commit ${GITHUB_SHA}, signed with the persistent Nick Voice preview key. Not a production release."
+          # Publish the new channel only after the immutable APK release exists. Never move backwards.
+          channel="nick-voice-preview-channel"
+          if gh release view "$channel" --repo "$GITHUB_REPOSITORY" --json body --jq .body > previous-metadata.json 2>/dev/null; then
+            previous="$(python3 -c 'import base64,json; e=json.load(open("previous-metadata.json")); print(int(json.loads(base64.b64decode(e["payload"]))["sequence"]))')"
+            current="$((GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))"
+            if [ "$previous" -ge "$current" ]; then
+              echo '::error::Preview channel already contains this or a newer sequence; refusing to overwrite.'
+              exit 1
+            fi
+            gh release edit "$channel" --repo "$GITHUB_REPOSITORY" --notes-file preview-metadata.json
+          else
+            gh release create "$channel" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title 'Nick Voice preview update channel' --prerelease --latest=false --notes-file preview-metadata.json
+          fi
           url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${tag}/nick-voice-debug.apk"
           {
             echo '## Direct debug APK download'
             echo "- [Download Nick Voice debug APK](${url})"
             echo "- SHA-256: $(sha256sum nick-voice-debug.apk | cut -d' ' -f1)"
-            echo '- Debug test build only; this is not the signed self-update channel.'
+            echo '- Debug preview build. The signed preview update channel has been updated.'
           } | tee -a "$GITHUB_STEP_SUMMARY"

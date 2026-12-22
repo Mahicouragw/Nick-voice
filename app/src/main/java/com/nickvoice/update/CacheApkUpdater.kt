@@ -33,7 +33,8 @@ data class VerifiedApk internal constructor(val file: File, val release: Verifie
 class CacheApkUpdater(
     private val context: Context,
     private val allowedHosts: Set<String>,
-    private val maxBytes: Long = 200L * 1024 * 1024
+    private val maxBytes: Long = 200L * 1024 * 1024,
+    private val preview: Boolean = false
 ) {
     private val mutex = Mutex()
     private val updatesDir get() = File(context.cacheDir, "updates")
@@ -44,7 +45,8 @@ class CacheApkUpdater(
             require(release.sha256.matches(Regex("[0-9a-fA-F]{64}")))
             val url = URL(release.apkUrl)
             require(url.protocol == "https" && url.userInfo == null && (url.port == -1 || url.port == 443))
-            require(url.host.lowercase() in allowedHosts.map { it.lowercase() }.toSet())
+            require(if (preview) UpdateSecurity.validPreviewApkUrl(release.apkUrl)
+                else url.host.lowercase() in allowedHosts.map { it.lowercase() }.toSet())
             require(UpdateSecurity.validVersion(release.versionCode, installedVersion()))
             require(release.expiresAt > System.currentTimeMillis() / 1000) { "Release metadata expired" }
             check(updatesDir.mkdirs() || updatesDir.isDirectory)
@@ -52,11 +54,20 @@ class CacheApkUpdater(
             val part = File(updatesDir, "$id.part")
             val apk = File(updatesDir, "$id.apk")
             var succeeded = false
-            val conn = url.openConnection() as HttpsURLConnection
+            fun open(target: URL): HttpsURLConnection = (target.openConnection() as HttpsURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 15_000
+                readTimeout = 30_000
+            }
+            var conn = open(url)
             try {
-                conn.instanceFollowRedirects = false
-                conn.connectTimeout = 15_000
-                conn.readTimeout = 30_000
+                val code = conn.responseCode
+                if (preview && code in setOf(301, 302, 303, 307, 308)) {
+                    val location = conn.getHeaderField("Location") ?: error("Missing download redirect")
+                    require(UpdateSecurity.validPreviewRedirect(location)) { "Untrusted download redirect" }
+                    conn.disconnect()
+                    conn = open(URL(location))
+                }
                 check(conn.responseCode == 200) { "Download failed" }
                 val length = conn.contentLengthLong.takeIf { it >= 0 }
                 require(length == null || length in 1..maxBytes) { "Invalid download size" }

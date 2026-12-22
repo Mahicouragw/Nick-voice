@@ -1,6 +1,7 @@
 package com.nickvoice.update
 
 import java.io.File
+import java.net.URL
 import java.security.MessageDigest
 import java.security.KeyFactory
 import java.security.Signature
@@ -17,6 +18,18 @@ object UpdateSecurity {
             verifier.update(payload)
             verifier.verify(signature)
         }
+    } catch (_: Exception) { false }
+    /** Strictly constrain the signed release URL and each GitHub CDN redirect. */
+    fun validPreviewApkUrl(text: String): Boolean = try {
+        val u = URL(text)
+        u.protocol == "https" && u.userInfo == null && (u.port == -1 || u.port == 443) &&
+            u.host.equals("github.com", true) && u.query == null && u.ref == null &&
+            u.path.matches(Regex("/Mahicouragw/Nick-voice/releases/download/debug-[0-9]+-[0-9]+/nick-voice-debug\\.apk"))
+    } catch (_: Exception) { false }
+    fun validPreviewRedirect(text: String): Boolean = try {
+        val u = URL(text)
+        u.protocol == "https" && u.userInfo == null && (u.port == -1 || u.port == 443) && u.ref == null &&
+            u.host.lowercase(java.util.Locale.ROOT) in setOf("objects.githubusercontent.com", "release-assets.githubusercontent.com")
     } catch (_: Exception) { false }
     fun sameSigner(installed: ByteArray, candidate: ByteArray): Boolean =
         installed.isNotEmpty() && candidate.isNotEmpty() && MessageDigest.isEqual(installed, candidate)
