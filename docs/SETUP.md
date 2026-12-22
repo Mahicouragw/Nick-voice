@@ -41,6 +41,9 @@ you need the bridge (step 4).
 
 ## 2. Add a free model key (optional but recommended)
 
+> Where each value comes from, with links and a status check: **Settings → Setup**
+> in the app, or [`VALUES.md`](VALUES.md).
+
 **Fastest way: inside the app.** ⚙ Settings → Model → *Connect a model* → paste →
 **Save**. Nick calls the provider once to check the key, then stores it on the
 server (`.data/keys.json`, mode 600). Step-by-step for each provider, with links:

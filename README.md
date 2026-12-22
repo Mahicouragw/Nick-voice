@@ -1,5 +1,8 @@
 # Nick — Skydive, for the phone in your hand
 
+> **Every value Nick needs — with links to where you get it — is in
+> [`docs/VALUES.md`](docs/VALUES.md), and in the app at Settings → Setup.**
+
 OpenAI's Skydive watches your Mac's screen, hears your voice, and clicks for you.
 It needs a computer, a $100/month plan, and it ships no phone version.
 
