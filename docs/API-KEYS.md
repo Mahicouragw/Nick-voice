@@ -128,3 +128,20 @@ at all, because that is just a phone being driven.
 | `Gemini 429` | free quota for the minute | wait 60s; Nick falls back to recipes on its own |
 | `connected` but no vision | Groq or a non-vision model | add Gemini, or use a `:free` vision model on OpenRouter |
 | Key set, banner still says "no key" | you are looking at a cached page | reload; the badge reads the live provider |
+
+## If the model says it is "not available to new users"
+
+Google retires model names. A key created today can answer:
+
+```
+404: models/gemini-2.5-flash is not available to new users — please use a newer model
+```
+
+Nobody should have to learn a model name to use this. When a call fails like that,
+Nick asks the same key what it *does* offer (`GET /models`), picks a flash-class
+model with vision, retries once, and remembers the choice — in memory and in
+`.data/model.json`, so a restart keeps it.
+
+You can also do it by hand in the console: **Settings → Model → Find a working
+model**, then tap one. That writes the same file. `GEMINI_MODEL` in the
+environment still wins for the first attempt; it is only a starting guess now.

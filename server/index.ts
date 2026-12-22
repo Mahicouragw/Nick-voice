@@ -21,7 +21,7 @@ import { RECIPES } from '../shared/agent/recipes.ts';
 import { CachedPlanner, trajectoryFrom, type Trajectory } from '../shared/agent/trajectory.ts';
 import { APPS } from '../shared/appmap.ts';
 import { screenDigest } from '../shared/text.ts';
-import { chatWith, describeImage, detectProvider } from './llm.ts';
+import { availableModels, chatWith, describeImage, detectProvider, modelFor, useModel } from './llm.ts';
 import { PROVIDERS, clearKey, loadKeys, mask, mergeEnv, saveKey, testKey } from './keys.ts';
 import { runTool } from './tools.ts';
 import { makeStore, type PublishedRow } from './store.ts';
@@ -195,7 +195,7 @@ function bootstrap(s: Session) {
   const provider = currentProvider();
   return {
     session: s.id,
-    planner: provider ? `recipes + ${provider.label} (${provider.model})` : 'recipes only (offline, no key)',
+    planner: provider ? `recipes + ${provider.label} (${modelFor(provider)})` : 'recipes only (offline, no key)',
     keys: PROVIDERS.map((p) => {
       const env = providerEnv();
       const raw = keyBag[p.id] ?? (p.id === 'ollama' ? env.OLLAMA_BASE_URL : env[p.envVar]);
@@ -213,7 +213,17 @@ function bootstrap(s: Session) {
       };
     }),
     provider: provider
-      ? { id: provider.id, label: provider.label, model: provider.model, signup: provider.signup, free: provider.free, vision: provider.vision }
+      ? {
+          id: provider.id,
+          label: provider.label,
+          // `configured` is what the env var says; `model` is what will be called.
+          // Google retires model names for new keys, and the app fixes that itself.
+          model: modelFor(provider),
+          configured: provider.model,
+          signup: provider.signup,
+          free: provider.free,
+          vision: provider.vision,
+        }
       : null,
     store: store.kind,
     device: isBridge(s) ? { mode: 'bridge', label: (s.device as BridgeDevice).label } : { mode: 'sim', label: 'Android simulator' },
@@ -639,6 +649,46 @@ app.get('/api/keys', (_req, res) => {
  * Save a key. Tested first — a stored-but-invalid key would silently replace the
  * recipes that currently work.
  */
+/**
+ * Which model will actually be called, and what this key can call instead.
+ *
+ * Google retires model names for new keys ("not available to new users"), and
+ * the env var then points at a name the account cannot reach. Rather than send
+ * someone into Render to edit an environment variable, the app can ask the key
+ * what it offers and pin one of those.
+ */
+app.get('/api/model', async (_req, res) => {
+  const provider = currentProvider();
+  if (!provider) {
+    res.json({ configured: null, using: null, available: [], note: 'no model key configured — recipes only' });
+    return;
+  }
+  const available = await availableModels(provider);
+  res.json({
+    id: provider.id,
+    label: provider.label,
+    configured: provider.model,
+    using: modelFor(provider),
+    available,
+  });
+});
+
+app.post('/api/model', (req, res) => {
+  const provider = currentProvider();
+  if (!provider) {
+    res.status(400).json({ error: 'no model key configured' });
+    return;
+  }
+  const model = String((req.body as { model?: string })?.model ?? '').trim();
+  if (!model) {
+    res.status(400).json({ error: 'model required' });
+    return;
+  }
+  const using = useModel(provider, model);
+  console.log(`  model: pinned to "${using}" from the app`);
+  res.json({ ok: true, using });
+});
+
 app.post('/api/keys', async (req, res) => {
   if (!requireOwner(req, res)) return;
   const { id, key } = (req.body ?? {}) as { id?: string; key?: string };
