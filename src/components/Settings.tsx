@@ -37,6 +37,21 @@ export function SettingsPanel({
   const [sbSaving, setSbSaving] = useState(false);
   const [sbMsg, setSbMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [ownerToken, setOwnerToken] = useState<string>(() => localStorage.getItem('nick_owner') ?? '');
+  const [pairing, setPairing] = useState<{ token: string; source: string; serverUrl: string; workflow: string } | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const loadPairing = (token = localStorage.getItem('nick_owner') ?? '') => {
+    fetch('/api/bridge/token', { headers: token ? { 'x-nick-owner': token } : {} })
+      .then((r) => (r.ok ? r.json() : null))
+      .then(setPairing)
+      .catch(() => setPairing(null));
+  };
+
+  const copy = (label: string, value: string) => {
+    navigator.clipboard?.writeText(value);
+    setCopiedKey(label);
+    setTimeout(() => setCopiedKey(null), 1500);
+  };
 
   const ownerHeaders = (): Record<string, string> =>
     localStorage.getItem('nick_owner') ? { 'x-nick-owner': localStorage.getItem('nick_owner') as string } : {};
@@ -45,6 +60,7 @@ export function SettingsPanel({
     setOwnerToken(v);
     if (v.trim()) localStorage.setItem('nick_owner', v.trim());
     else localStorage.removeItem('nick_owner');
+    loadPairing(v.trim());
   };
   const keyRows: { id: string; label: string; signup: string; envVar: string; free: string; prefixHint: string }[] =
     keys?.providers ?? boot?.keys ?? [];
@@ -54,6 +70,7 @@ export function SettingsPanel({
       .then((r) => r.json())
       .then(setKeys)
       .catch(() => {});
+    loadPairing();
     fetch('/api/trajectories')
       .then((r) => r.json())
       .then(setLearned)
@@ -123,11 +140,12 @@ export function SettingsPanel({
   };
   const wsBase = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`;
   const needsToken = !!boot?.bridge?.requiresToken;
-  const bridgeUrl = boot?.bridgePath
-    ? needsToken
-      ? `${wsBase}/bridge${ownerToken ? `?token=${ownerToken}` : '?token=<owner-token>'}`
-      : `${wsBase}${boot.bridgePath}`
-    : '';
+  // always a real string: a copy button that copies a placeholder is a trap
+  const bridgeUrl = pairing?.token
+    ? `${wsBase}/bridge?token=${pairing.token}`
+    : ownerToken
+      ? `${wsBase}/bridge?token=${ownerToken}`
+      : `${wsBase}/bridge`;
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -174,13 +192,36 @@ export function SettingsPanel({
                   <span className="dotline on">{location.host}</span>
                 </div>
                 <p className="tiny muted">
-                  You are on it. Your phone pairs to <code style={{ wordBreak: 'break-all' }}>{bridgeUrl}</code>{' '}
-                  — same page, Device tab, one Copy button. It only works from a <em>deployed</em> address: a
-                  localhost tab would hand the phone a URL it can never reach.
+                  You are on it. These are the only two values you ever paste, and both go into{' '}
+                  <strong>one form</strong> — the APK build.
+                </p>
+                <div className="pairstep">
+                  <span className="tiny">Box 1 — <code>server_url</code></span>
+                  <code style={{ wordBreak: 'break-all' }}>{location.origin}</code>
+                  <button className="ghost" onClick={() => copy('url', location.origin)}>
+                    {copiedKey === 'url' ? 'copied' : 'Copy'}
+                  </button>
+                </div>
+                <div className="pairstep">
+                  <span className="tiny">Box 2 — <code>bridge_token</code></span>
+                  <code style={{ wordBreak: 'break-all' }}>{pairing?.token ?? (needsToken ? 'enter the owner token below' : '…')}</code>
+                  {pairing?.token && (
+                    <button className="ghost" onClick={() => copy('tok', pairing.token)}>
+                      {copiedKey === 'tok' ? 'copied' : 'Copy'}
+                    </button>
+                  )}
+                </div>
+                <p className="tiny muted">
+                  You do not invent these. The server generates the token ({pairing?.source ?? 'env'}) and it
+                  survives restarts, so a phone built last week still connects. Paste both into{' '}
+                  <a href="https://github.com/Mahicouragw/Nick-voice/actions/workflows/android-apk.yml" target="_blank" rel="noreferrer">
+                    Actions → Android APK → Run workflow ↗
+                  </a>{' '}
+                  and press the green button. The APK that comes out needs no pasting at all.
                 </p>
                 <div className="row-actions">
-                  <button className="ghost" onClick={() => navigator.clipboard?.writeText(bridgeUrl)}>
-                    Copy bridge URL
+                  <button className="ghost" onClick={() => copy('br', bridgeUrl)}>
+                    {copiedKey === 'br' ? 'copied' : 'Copy the pairing URL instead'}
                   </button>
                   <a className="ghost linkbtn" href="https://dashboard.render.com/blueprints" target="_blank" rel="noreferrer">
                     Deploy free on Render ↗
