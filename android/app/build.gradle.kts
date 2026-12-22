@@ -30,7 +30,7 @@ android {
     defaultConfig {
         // Override with -PappId=... to match an existing install. You must keep
         // BOTH the applicationId and the signing key identical to update in place.
-        applicationId = (project.findProperty("appId") as String?) ?: "com.nick.bridge5"
+        applicationId = (project.findProperty("appId") as String?) ?: "com.nick.bridge6"
         minSdk = 31
         targetSdk = 35
         versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 1
@@ -42,6 +42,29 @@ android {
     }
 
     signingConfigs {
+        /**
+         * The sideload key, in the repository on purpose.
+         *
+         * A debug keystore is generated per machine, and a *cached* one is
+         * per-branch — GitHub scopes caches that way — so every build from a new
+         * branch was signed with a different key and Android refused to update the
+         * app on the phone ("package conflicts with an existing package"). Nobody
+         * should have to uninstall to take an update.
+         *
+         * So the test builds are signed with one key that lives in the repo, in
+         * the open, with a known password. It is not a secret: it is the identity
+         * of a sideloaded app, and every build — any branch, any runner, any day —
+         * is signed with it, which is the only property that matters here. The
+         * release build still uses the real key from `keystore.properties` when
+         * that file exists.
+         */
+        create("sideload") {
+            storeFile = rootProject.file("nick.keystore")
+            storePassword = "nickbridge"
+            keyAlias = "nickrelease"
+            keyPassword = "nickbridge"
+            storeType = "PKCS12"
+        }
         if (hasSigning) {
             create("release") {
                 storeFile = file(keystoreProps.getProperty("storeFile"))
@@ -58,7 +81,9 @@ android {
             if (hasSigning) signingConfig = signingConfigs.getByName("release")
         }
         debug {
-            applicationIdSuffix = ".debug"
+            // same key for every build, from the repo — this is what makes an
+            // in-place update possible at all
+            signingConfig = signingConfigs.getByName("sideload")
             versionNameSuffix = "-debug"
         }
     }

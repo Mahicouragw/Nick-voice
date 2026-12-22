@@ -258,6 +258,11 @@ object Updater {
             setAppPackageName(ctx.packageName)
             setSize(apk.length())
         }
+        // setAppPackageName is for replacing a package of our own; a build with a
+        // different package name is a different app and must not claim ours
+        val inner = apkPackageName(ctx, apk.absolutePath)
+        if (inner == null || inner == ctx.packageName) params.setAppPackageName(ctx.packageName)
+
         val sessionId = installer.createSession(params)
         UpdateLog.add(ctx, "installer: session $sessionId created for ${ctx.packageName}")
 
@@ -294,6 +299,12 @@ object Updater {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         ctx.startActivity(intent)
     }
+
+    /** The package name inside a downloaded APK. */
+    @Suppress("DEPRECATION")
+    fun apkPackageName(ctx: Context, path: String): String? = runCatching {
+        ctx.packageManager.getPackageArchiveInfo(path, 0)?.packageName
+    }.getOrNull()
 
     /** A cached APK is only reused when it is the release we are being offered. */
     fun cachedFor(ctx: Context, release: NickRelease): File? {

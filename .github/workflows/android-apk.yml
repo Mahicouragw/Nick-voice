@@ -8,7 +8,7 @@ on:
       app_id:
         description: "applicationId — must match the existing install"
         required: false
-        default: "com.nick.bridge5"
+        default: "com.nick.bridge6"
       version_code:
         description: "versionCode (must be higher than the installed build)"
         required: false
@@ -121,24 +121,16 @@ jobs:
       # The debug key is created fresh on every runner, so yesterday's test build
       # cannot be updated by today's ("package appears to be invalid"). One cached
       # debug key fixes that for every test build from here on.
-      - name: Keep the debug key stable across builds
+      # Every test build is signed with android/nick.keystore, which lives in the
+      # repository. No cache, no per-branch key, no uninstall to take an update.
+      - name: Check the signing key that will be used
         if: steps.key.outputs.signed != 'true'
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: nick-debug-keystore-${{ github.repository }}
-          restore-keys: |
-            nick-debug-keystore-${{ github.repository }}
-
-      - name: Say which key this build will use
-        if: steps.key.outputs.signed != 'true'
+        working-directory: android
         run: |
-          if [ -f ~/.android/debug.keystore ]; then
-            echo "reusing the cached debug key (this build can update older builds of the same package)"
-            keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | grep -E "SHA1|SHA-256" || true
-          else
-            echo "::warning title=No cached debug key::this build gets a fresh key, so it will NOT install over a previous build of the same package. Push to main once to seed the cache."
-          fi
+          set -euo pipefail
+          test -f nick.keystore || { echo "::error title=Missing signing key::android/nick.keystore is not in the repo"; exit 1; }
+          keytool -list -v -keystore nick.keystore -storepass nickbridge -alias nickrelease \
+            | grep -E "Alias name|SHA256:|SHA-256:" || true
 
       # We have never compiled this Kotlin in the authoring environment, so this
       # step is also the first real compile. Fix errors here, not on your phone.
@@ -150,7 +142,7 @@ jobs:
           if [ "${{ steps.key.outputs.signed }}" = "true" ]; then TASK=":app:assembleRelease"; fi
           echo "gradle $TASK"
           gradle --no-daemon "$TASK" \
-            -PappId="${{ github.event.inputs.app_id || 'com.nick.bridge5' }}" \
+            -PappId="${{ github.event.inputs.app_id || 'com.nick.bridge6' }}" \
             -PversionCode="${{ github.event.inputs.version_code || '2' }}" \
             -PversionName="${{ github.event.inputs.version_name || '0.2.0' }}" \
             -PserverUrl="${{ github.event.inputs.server_url }}" \
@@ -174,6 +166,23 @@ jobs:
           gh issue create \
             --title "APK build failed — run ${{ github.run_number }}" \
             --body-file /tmp/report.md || echo "::warning title=Could not file the report::see the log above"
+
+      - name: Prove the APK is signed with the repo key
+        run: |
+          set -euo pipefail
+          APK=$(find android/app/build/outputs/apk -name '*.apk' | head -1)
+          [ -n "$APK" ] || { echo "::error title=No APK::look at the assemble step"; exit 1; }
+          APKSIGNER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner -type f 2>/dev/null | sort | tail -1)
+          WANT=$(keytool -list -v -keystore android/nick.keystore -storepass nickbridge -alias nickrelease \
+            | grep -m1 -E "SHA256:|SHA-256:" | sed -E 's/.*: //' | tr -d ':' | tr 'A-F' 'a-f')
+          GOT=$("$APKSIGNER" verify --print-certs "$APK" | grep -m1 -iE "SHA-256 digest" | sed -E 's/.*: //' | tr -d ':' | tr 'A-F' 'a-f')
+          echo "keystore: $WANT"
+          echo "apk     : $GOT"
+          if [ "$WANT" != "$GOT" ]; then
+            echo "::error title=Wrong signing key::this APK would not update the app on the phone"
+            exit 1
+          fi
+          echo "signed with the repo key — this build installs over the previous one"
 
       - name: Verify the signature is the existing one
         working-directory: android
