@@ -95,6 +95,8 @@ export type Action =
   | { verb: 'wait'; ms: number; reason?: string }
   | { verb: 'screenshot' }
   | { verb: 'look'; note?: string }
+  /** take one picture with the selfie camera — the agent can then see the person */
+  | { verb: 'camera'; note?: string }
   | { verb: 'spotlight'; target?: Target; text?: string }
   | { verb: 'confirm'; reason: string }
   | { verb: 'cancel'; reason: string }
@@ -121,6 +123,13 @@ export interface Observation {
   awaitingConfirm?: PendingConfirm;
   /** set when the device refused for a safety reason (banking app, etc.) */
   blocked?: string;
+  /**
+   * A JPEG data URL the device attached to this observation — its screen, or
+   * its camera. Only present when the action asked to look, because a frame
+   * costs a vision call.
+   */
+  frame?: string;
+  frameSource?: 'screen' | 'camera';
 }
 
 export interface MediaFile {

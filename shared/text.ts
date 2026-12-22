@@ -68,6 +68,8 @@ export function describeAction(a: Action): string {
       return 'look at the screen';
     case 'look':
       return `look${a.note ? ` (${a.note})` : ''}`;
+    case 'camera':
+      return `look through the camera${a.note ? ` (${a.note})` : ''}`;
     case 'spotlight':
       return `point at ${a.target ? describeTarget(a.target) : 'the screen'}${a.text ? ` — "${a.text}"` : ''}`;
     case 'confirm':

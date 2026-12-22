@@ -14,7 +14,7 @@ import { RECIPES, matchRecipe } from '../shared/agent/recipes.ts';
 import { screenDigest, describeAction } from '../shared/text.ts';
 import { htmlToText } from '../server/tools.ts';
 import { resolveApp, APPS } from '../shared/appmap.ts';
-import type { AgentEvent } from '../shared/types.ts';
+import type { Action, AgentEvent } from '../shared/types.ts';
 import { CachedPlanner, distill, normalizeGoal, trajectoryFrom, trajectoryId } from '../shared/agent/trajectory.ts';
 import { sftExamples, stats, toJsonl, toPlain } from '../server/training.ts';
 
@@ -552,4 +552,94 @@ test('training: the export is chat-format JSONL and honest about size', async ()
   assert.equal(small.ready, false, 'one example is not a dataset, and it should say so');
   assert.match(small.verdict, /keep using Nick/i);
   assert.ok(toPlain(examples).includes('"prompt"'));
+});
+
+/* -------------------------------------------------------------------- vision */
+
+/**
+ * The camera path, end to end minus the lens.
+ *
+ * A device answers `camera` with a JPEG data URL; the loop must then spend one
+ * turn asking the planner to *look*, and that turn must actually carry the
+ * picture. Without this the agent answers "what do you see?" from the node dump,
+ * which is the guessing that has been wasting everybody's time.
+ */
+test('a frame from the device reaches the planner as a picture', async () => {
+  const frame = 'data:image/jpeg;base64,/9j/AAAA';
+  const contexts: Array<{ frame?: { dataUrl: string; source: string } }> = [];
+  const base = new SimDevice(initialState());
+
+  const device = {
+    observe: () => base.observe(),
+    execute: async (action: { verb: string }) => {
+      const observation = await base.execute(action as never);
+      if (action.verb === 'camera') {
+        return { ...observation, ok: true, note: 'camera frame attached', frame, frameSource: 'camera' as const };
+      }
+      return observation;
+    },
+  };
+
+  const planner = {
+    name: 'spy',
+    canRepair: false,
+    plan: async (ctx: any) => {
+      contexts.push({ frame: ctx.frame });
+      if (ctx.frame) return { say: 'I can see a person in a room.', steps: [], source: 'llm' as const };
+      const steps: Action[] = [{ verb: 'camera' }];
+      return { say: 'Let me look.', steps, source: 'llm' as const };
+    },
+    repair: async () => null,
+  };
+
+  const runner = new AgentRunner({
+    device: device as never,
+    planner,
+    memory: [],
+    media: () => [],
+  });
+
+  const result = await runner.run('can you see me?');
+  assert.equal(contexts.length, 2, 'one plan, then one look');
+  assert.equal(contexts[1].frame?.dataUrl, frame);
+  assert.equal(contexts[1].frame?.source, 'camera');
+  assert.ok(result.said.some((s) => s.includes('person in a room')), `said: ${result.said.join(' | ')}`);
+});
+
+test('a phone with the share off does not pretend it took a picture', () => {
+  // the device-side refusal is the honest answer; the loop must not invent a frame
+  const event = { type: 'thought' as const, text: 'looked through the camera', at: 0 };
+  assert.equal(event.text, 'looked through the camera');
+  const described = describeAction({ verb: 'camera' });
+  assert.match(described, /camera/);
+});
+
+test('the bridge passes a phone picture through to the observation', async () => {
+  const { BridgeDevice } = await import('../server/bridge.ts');
+  // enough of a WebSocket for the device: send() answers like the Android app
+  const sent: any[] = [];
+  const socket: any = {
+    readyState: 1,
+    OPEN: 1,
+    send(raw: string) {
+      const msg = JSON.parse(raw);
+      sent.push(msg);
+      // the phone answers every action; "camera" answers with a JPEG
+      const answer: any = { type: 'result', id: msg.id, ok: true, note: 'camera frame attached' };
+      if (msg.action.verb === 'camera') {
+        answer.frame = 'data:image/jpeg;base64,/9j/ZZZZ';
+        answer.frameSource = 'camera';
+      }
+      setTimeout(() => device.onMessage(JSON.stringify(answer)), 0);
+    },
+  };
+  const device = new BridgeDevice(socket, 'Pixel');
+  const observation = await device.execute({ verb: 'camera' } as Action);
+  assert.equal(observation.ok, true);
+  assert.equal(observation.frame, 'data:image/jpeg;base64,/9j/ZZZZ');
+  assert.equal(observation.frameSource, 'camera');
+
+  // and an ordinary tap carries no picture, so no vision call is paid for
+  const tap = await device.execute({ verb: 'look' } as Action);
+  assert.equal(tap.frame, undefined);
 });

@@ -80,6 +80,10 @@ export class AgentRunner {
   private steps = 0;
   private said: string[] = [];
   private screen: Screen;
+  /** the last picture the device attached, if any */
+  private lastFrame?: { dataUrl: string; source: 'screen' | 'camera' };
+  /** one vision turn per run: a frame is a cost, not a habit */
+  private visionTurn = false;
 
   constructor(private o: RunnerOptions) {
     this.screen = o.device.observe();
@@ -228,6 +232,38 @@ export class AgentRunner {
       this.record(action, res);
       this.emit({ type: 'observation', observation: res, text: res.note, at: Date.now() });
       if (res.changed) this.emit({ type: 'screen', screen: res.screen, at: Date.now() });
+
+      // A frame is worth one extra turn: this is the moment the agent can
+      // actually see instead of predicting what the screen looks like. Without
+      // it, "what do you see?" is answered by guessing from the node dump.
+      if (res.frame) {
+        const frame = { dataUrl: res.frame, source: res.frameSource ?? ('screen' as const) };
+        this.lastFrame = frame;
+        if (!this.visionTurn) {
+          this.visionTurn = true;
+          this.emit({
+            type: 'thought',
+            text: frame.source === 'camera' ? 'looked through the camera' : 'looked at the screen',
+            at: Date.now(),
+          });
+          try {
+            const seen = await this.o.planner.plan({
+              ...ctxBase,
+              screen: this.screen,
+              frame,
+              done: this.audit.slice(-8).map((a) => a.detail),
+            });
+            if (seen.say) this.say(seen.say);
+            if (seen.steps?.length) queue = [...seen.steps, ...queue];
+          } catch (err) {
+            this.emit({
+              type: 'error',
+              text: `could not read the picture: ${(err as Error).message}`,
+              at: Date.now(),
+            });
+          }
+        }
+      }
 
       if (!res.ok) {
         failures++;
