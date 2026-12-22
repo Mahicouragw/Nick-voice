@@ -145,9 +145,9 @@ export function createBridgeHub(token?: string, opts: HubOptions = {}): BridgeHu
         }
         // A token plus no session is the pairing-free case: the phone claims
         // whichever session is live. A bare ?session= still works for local dev.
-        const sessionId =
-          url.searchParams.get('session') ??
-          (token ? opts.activeSession?.() ?? 'bridge' : 'bridge');
+        // always claim the live session: with an open bridge there is no token,
+        // and a phone that lands on a session id nobody owns is useless
+        const sessionId = url.searchParams.get('session') ?? opts.activeSession?.() ?? 'bridge';
         wss.handleUpgrade(req, socket, head, (ws) => {
           const device = new BridgeDevice(ws, 'android');
           devices.set(sessionId, device);

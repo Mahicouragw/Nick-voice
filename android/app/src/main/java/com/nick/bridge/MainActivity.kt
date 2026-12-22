@@ -28,17 +28,20 @@ import android.widget.Toast
 class MainActivity : Activity() {
 
     private lateinit var status: TextView
+    private lateinit var whereLine: TextView
     private lateinit var urlField: EditText
     private val captureRequest = 42
 
     private val onState: (String) -> Unit = { s ->
         runOnUiThread {
-            status.text = when (s) {
-                "connected" -> "● connected — the agent is live"
-                "connecting" -> "connecting…"
-                "offline" -> "○ offline"
+            status.text = when {
+                s == "connected" -> "● connected — the agent is live"
+                s == "connecting" -> "connecting…"
+                s == "offline" -> "○ offline"
+                s.startsWith("offline:") -> "○ " + s.removePrefix("offline: ")
                 else -> "○ $s"
             }
+            whereLine.text = "→ " + (NickPrefs.url(this@MainActivity) ?: "no URL saved")
         }
     }
 
@@ -57,7 +60,13 @@ class MainActivity : Activity() {
                 "Nick Bridge\n\nEverything else — the agent, your settings, the keys — is on the server and opens in Chrome. Paste the bridge URL once."
             }
         }
-        status = TextView(this).apply { text = "○ offline"; setPadding(0, 24, 0, 24) }
+        status = TextView(this).apply { text = "○ offline"; setPadding(0, 24, 0, 8) }
+        // which server this screen is actually talking to — the first thing to
+        // check when someone says "it says offline and my wifi is fine"
+        whereLine = TextView(this).apply {
+            text = "→ " + (NickPrefs.url(this@MainActivity) ?: "no URL saved")
+            textSize = 11f
+        }
         urlField = EditText(this).apply {
             hint = "wss://your-host/bridge?token=…"
             setSingleLine(true)
@@ -106,6 +115,7 @@ class MainActivity : Activity() {
 
         root.addView(intro)
         root.addView(status)
+        root.addView(whereLine)
         if (baked) root.addView(bChange) else root.addView(urlField)
         listOf(bPair, bAccess, bCapture, bConsole, bStop).forEach { root.addView(it) }
         if (baked) {

@@ -40,12 +40,21 @@ object NickLink {
 
     /** Connect (or reconnect) using the URL saved on this device. */
     fun start(ctx: Context): Boolean {
-        val base = NickPrefs.url(ctx) ?: return false
-        val url = NickPrefs.withToken(base)
+        if (NickPrefs.url(ctx) == null) return false
         if (client != null) return true
-        val c = NickClient(url) { s -> set(s) }
-        client = c
-        c.connect()
+        set("connecting")
+        // resolving may hit the network (asking an unlocked server for its token),
+        // so it must not run on the thread that draws the screen
+        Thread {
+            val url = NickPrefs.resolve(ctx)
+            if (url == null) {
+                set("offline: no URL saved")
+                return@Thread
+            }
+            val c = NickClient(url) { s -> set(s) }
+            client = c
+            c.connect()
+        }.start()
         return true
     }
 
