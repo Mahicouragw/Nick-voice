@@ -1,0 +1,343 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Phone } from './components/Phone.tsx';
+import { Trace } from './components/Trace.tsx';
+import { SettingsPanel } from './components/Settings.tsx';
+import { CameraPanel } from './components/CameraPanel.tsx';
+import {
+  bootstrap,
+  confirm as confirmAction,
+  resetDevice,
+  saveSettings,
+  stopRun,
+  streamRun,
+  useDevice,
+  type StreamEvent,
+} from './api.ts';
+import { useVoice } from './useVoice.ts';
+import { screenDigest } from '../shared/text.ts';
+import { isStopPhrase } from '../shared/agent/safety.ts';
+import type { Screen } from '../shared/types.ts';
+
+type Pending = { id: string; reason: string; screenTitle: string; detail: string };
+
+export default function App() {
+  const [boot, setBoot] = useState<any>(null);
+  const [screen, setScreen] = useState<Screen | null>(null);
+  const [events, setEvents] = useState<StreamEvent[]>([]);
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [running, setRunning] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [panel, setPanel] = useState<'none' | 'settings' | 'camera'>('none');
+  const [showDigest, setShowDigest] = useState(false);
+  const [settings, setSettings] = useState<any>({ mode: 'do', speed: 'balanced', instructions: '', confirmCommits: true });
+  const abortRef = useRef<AbortController | null>(null);
+  const runningRef = useRef(false);
+  runningRef.current = running;
+
+  const digest = useMemo(() => (screen ? screenDigest(screen) : ''), [screen]);
+
+  const push = useCallback((e: StreamEvent) => setEvents((prev) => [...prev, e]), []);
+
+  const send = useCallback(
+    async (goal: string) => {
+      const text = goal.trim();
+      if (!text || runningRef.current) return;
+      setDraft('');
+      setEvents((prev) => [...prev, { type: 'user', text, at: Date.now() }]);
+      setRunning(true);
+      const ac = new AbortController();
+      abortRef.current = ac;
+      try {
+        await streamRun(
+          text,
+          (e) => {
+            if (e.type === 'screen' && e.screen) {
+              setScreen(e.screen);
+              return;
+            }
+            if (e.type === 'confirm' && e.confirm) {
+              setPending(e.confirm);
+              push({ type: 'thought', text: `paused for your approval — ${e.confirm.detail}`, at: Date.now() });
+              return;
+            }
+            if (e.type === 'assistant' && e.text) speakRef.current(e.text);
+            if (e.type === 'summary' && e.data?.screen) setScreen(e.data.screen);
+            push(e);
+          },
+          ac.signal,
+        );
+      } catch (err) {
+        if (!ac.signal.aborted) {
+          push({ type: 'error', text: `connection: ${(err as Error).message}`, at: Date.now() });
+        }
+      } finally {
+        setRunning(false);
+        abortRef.current = null;
+        setPending(null);
+      }
+    },
+    [push],
+  );
+
+  const voice = useVoice((text) => {
+    if (isStopPhrase(text)) {
+      void halt();
+      return;
+    }
+    if (/\b(no|nope|don'?t|do not|cancel)\b/i.test(text) && pendingRef.current) {
+      void decide(false);
+      return;
+    }
+    if (/\b(yes|yeah|go ahead|do it|approve|okay|ok)\b/i.test(text) && pendingRef.current) {
+      void decide(true);
+      return;
+    }
+    void send(text);
+  });
+  const speakRef = useRef(voice.speak);
+  speakRef.current = voice.speak;
+
+  const pendingRef = useRef<Pending | null>(null);
+  pendingRef.current = pending;
+
+  const decide = useCallback(
+    async (ok: boolean) => {
+      const p = pendingRef.current;
+      if (!p) return;
+      setPending(null);
+      await confirmAction(p, ok);
+      push({
+        type: 'thought',
+        text: ok ? 'you approved it' : 'you declined — nothing was sent',
+        at: Date.now(),
+      });
+    },
+    [push],
+  );
+
+  const halt = useCallback(async () => {
+    voice.shutUp();
+    await stopRun().catch(() => {});
+    abortRef.current?.abort();
+    push({ type: 'thought', text: 'stopped by you', at: Date.now() });
+  }, [push, voice]);
+
+  useEffect(() => {
+    bootstrap()
+      .then((b) => {
+        setBoot(b);
+        setScreen(b.screen);
+        if (b.settings) setSettings(b.settings);
+      })
+      .catch((err) => push({ type: 'error', text: String(err), at: Date.now() }));
+  }, [push]);
+
+  const patchSettings = useCallback(
+    async (patch: Record<string, unknown>) => {
+      setSettings((prev: any) => ({ ...prev, ...patch }));
+      try {
+        const saved = await saveSettings(patch);
+        setSettings(saved);
+      } catch (err) {
+        push({ type: 'error', text: (err as Error).message, at: Date.now() });
+      }
+    },
+    [push],
+  );
+
+  const onUseDevice = async (mode: 'sim' | 'bridge') => {
+    try {
+      const r = await useDevice(mode);
+      setScreen(r.screen);
+      setBoot((b: any) => (b ? { ...b, device: { mode, label: r.device ?? 'android' } } : b));
+      push({ type: 'thought', text: `now driving ${mode === 'bridge' ? 'your phone' : 'the simulator'}`, at: Date.now() });
+    } catch (err) {
+      push({ type: 'error', text: (err as Error).message, at: Date.now() });
+    }
+  };
+
+  const onReset = async () => {
+    const r = await resetDevice();
+    setScreen(r.screen);
+    setEvents([]);
+    push({ type: 'thought', text: 'device reset to the home screen', at: Date.now() });
+  };
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <div className="logo">N</div>
+          <div>
+            <h1>Nick</h1>
+            <p className="muted tiny">Skydive, for the phone in your hand</p>
+          </div>
+        </div>
+        <div className="top-actions">
+          <span className={`badge ${boot?.provider ? 'badge-live' : ''}`} title={boot?.planner}>
+            {boot?.provider ? boot.provider.label : 'recipes only (no key)'}
+          </span>
+          <button
+            className={`ghost ${voice.listening ? 'on' : ''}`}
+            onClick={() => (voice.listening ? voice.stop() : voice.start())}
+            title={voice.listening ? 'Stop listening' : 'Start listening'}
+          >
+            {voice.listening ? '● listening' : '◌ listen'}
+          </button>
+          <button className="ghost" onClick={() => setPanel('camera')} title="Camera and screen share">
+            ◉ watch
+          </button>
+          <button className="ghost" onClick={() => setPanel('settings')} title="Settings">
+            ⚙
+          </button>
+        </div>
+      </header>
+
+      {voice.error && <div className="banner error">{voice.error}</div>}
+      {!boot?.provider && boot && (
+        <div className="banner info">
+          No model key yet — recipes still work offline. Add a free <strong>GEMINI_API_KEY</strong> in{' '}
+          <code>.env</code> to let Nick improvise anything. <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Get a free key ↗</a>
+        </div>
+      )}
+
+      <main className="grid">
+        <section className="stage">
+          <Phone screen={screen} glow={running} />
+          <div className="stage-foot">
+            <button className="link" onClick={() => setShowDigest((v) => !v)}>
+              {showDigest ? 'hide' : 'show'} what Nick sees
+            </button>
+            <span className={`status ${running ? 'busy' : ''}`}>
+              {running ? 'working…' : pending ? 'waiting for you' : 'idle'}
+            </span>
+          </div>
+          {showDigest && <pre className="digest">{digest}</pre>}
+        </section>
+
+        <section className="console">
+          <Trace events={events} />
+          <form
+            className="composer"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void send(draft);
+            }}
+          >
+            {(voice.interim || voice.listening) && (
+              <div className="interim">{voice.interim || 'listening…'}</div>
+            )}
+            <div className="composer-row">
+              <button
+                type="button"
+                className={`mic ${voice.listening ? 'on' : ''}`}
+                onClick={() => (voice.listening ? voice.stop() : voice.start())}
+                title={voice.supported ? 'Talk to Nick' : 'Speech recognition unavailable'}
+              >
+                {voice.listening ? '■' : '🎙'}
+              </button>
+              <input
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                placeholder={running ? 'Nick is working — say "stop" to interrupt' : 'tell Nick what to do…'}
+                aria-label="Command"
+              />
+              {running ? (
+                <button type="button" className="danger" onClick={() => void halt()}>
+                  Stop
+                </button>
+              ) : (
+                <button type="submit" className="primary" disabled={!draft.trim()}>
+                  Go
+                </button>
+              )}
+            </div>
+            <div className="modes">
+              <div className="seg" role="group" aria-label="Agent mode">
+                <button
+                  type="button"
+                  className={settings.mode === 'do' ? 'on' : ''}
+                  onClick={() => void patchSettings({ mode: 'do' })}
+                  title="Nick taps for you"
+                >
+                  Do it
+                </button>
+                <button
+                  type="button"
+                  className={settings.mode === 'guide' ? 'on' : ''}
+                  onClick={() => void patchSettings({ mode: 'guide' })}
+                  title="Nick points at the next control and you tap it"
+                >
+                  Show me
+                </button>
+              </div>
+              <label className="speed">
+                <span className="muted tiny">speed</span>
+                <select
+                  value={settings.speed}
+                  onChange={(e) => void patchSettings({ speed: e.target.value })}
+                  aria-label="Action speed"
+                >
+                  <option value="deliberate">Deliberate</option>
+                  <option value="balanced">Balanced</option>
+                  <option value="fast">Fast</option>
+                </select>
+              </label>
+            </div>
+            <div className="chips">
+              {(boot?.examples ?? []).slice(0, 4).map((ex: string) => (
+                <button
+                  type="button"
+                  key={ex}
+                  className="chip"
+                  onClick={() => void send(ex)}
+                  disabled={running}
+                >
+                  {ex}
+                </button>
+              ))}
+            </div>
+          </form>
+        </section>
+      </main>
+
+      {pending && (
+        <div className="modal-backdrop">
+          <div className="modal confirm">
+            <div className="confirm-icon">!</div>
+            <h2>Nick is about to act</h2>
+            <p className="confirm-detail">
+              <code>{pending.detail}</code>
+            </p>
+            <p className="muted">{pending.reason}</p>
+            <p className="tiny muted">
+              on the {pending.screenTitle} screen — this is the same pause Skydive makes before it sends
+            </p>
+            <div className="modal-actions">
+              <button className="ghost" onClick={() => void decide(false)}>
+                Don't do it
+              </button>
+              <button className="primary" onClick={() => void decide(true)} autoFocus>
+                Allow once
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {panel === 'settings' && (
+        <SettingsPanel
+          boot={boot}
+          onClose={() => setPanel('none')}
+          onReset={onReset}
+          onUseDevice={onUseDevice}
+          settings={settings}
+          onSettings={patchSettings}
+          speaking={voice.speaking}
+          setSpeaking={voice.setSpeaking}
+        />
+      )}
+      {panel === 'camera' && <CameraPanel boot={boot} onClose={() => setPanel('none')} />}
+    </div>
+  );
+}

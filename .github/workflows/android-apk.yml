@@ -1,0 +1,122 @@
+name: Android APK (signed with the existing key)
+
+# Builds the bridge and signs it with the key that is already on your installed
+# app, so the update installs in place. Never generates a new key.
+on:
+  workflow_dispatch:
+    inputs:
+      app_id:
+        description: "applicationId — must match the existing install"
+        required: false
+        default: "com.nick.bridge"
+      version_code:
+        description: "versionCode (must be higher than the installed build)"
+        required: false
+        default: "2"
+      version_name:
+        description: "versionName"
+        required: false
+        default: "0.2.0"
+  push:
+    tags: ["apk-*"]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      # --- restore the EXISTING keystore -------------------------------------
+      # Secret names vary by project, so accept the common aliases instead of
+      # guessing one. Values are never printed; only the name that matched.
+      - name: Restore signing key
+        id: key
+        env:
+          S1: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          S2: ${{ secrets.KEYSTORE_BASE64 }}
+          S3: ${{ secrets.ANDROID_KEYSTORE }}
+          S4: ${{ secrets.SIGNING_KEY_BASE64 }}
+          S5: ${{ secrets.SIGNIN_KEY_BASE64 }}
+          P1: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          P2: ${{ secrets.KEYSTORE_PASSWORD }}
+          P3: ${{ secrets.STORE_PASSWORD }}
+          A1: ${{ secrets.ANDROID_KEY_ALIAS }}
+          A2: ${{ secrets.KEY_ALIAS }}
+          K1: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          K2: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          B64=""; NAME=""
+          for pair in "S1:ANDROID_KEYSTORE_BASE64" "S2:KEYSTORE_BASE64" "S3:ANDROID_KEYSTORE" "S4:SIGNING_KEY_BASE64" "S5:SIGNIN_KEY_BASE64"; do
+            var="${pair%%:*}"; name="${pair##*:}"
+            if [ -n "${!var:-}" ]; then B64="${!var}"; NAME="$name"; break; fi
+          done
+          PASS=""
+          for pair in "P1:ANDROID_KEYSTORE_PASSWORD" "P2:KEYSTORE_PASSWORD" "P3:STORE_PASSWORD"; do
+            var="${pair%%:*}"; if [ -n "${!var:-}" ]; then PASS="${!var}"; break; fi
+          done
+          ALIAS=""
+          for var in A1 A2; do if [ -n "${!var:-}" ]; then ALIAS="${!var}"; break; fi; done
+          KPASS=""
+          for var in K1 K2; do if [ -n "${!var:-}" ]; then KPASS="${!var}"; break; fi; done
+          [ -n "$KPASS" ] || KPASS="$PASS"
+
+          if [ -z "$B64" ]; then
+            echo "::error title=No signing key found::Add the existing keystore as a base64 secret named ANDROID_KEYSTORE_BASE64 (or KEYSTORE_BASE64 / ANDROID_KEYSTORE / SIGNING_KEY_BASE64 / SIGNIN_KEY_BASE64), plus ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD. Nick will NOT create a new key."
+            exit 1
+          fi
+          [ -n "$PASS" ] || { echo "::error title=Missing password::ANDROID_KEYSTORE_PASSWORD is not set"; exit 1; }
+          [ -n "$ALIAS" ] || { echo "::error title=Missing alias::ANDROID_KEY_ALIAS is not set"; exit 1; }
+
+          mkdir -p "$RUNNER_TEMP/ks"
+          echo "$B64" | base64 -d > "$RUNNER_TEMP/ks/nick.jks"
+          {
+            echo "storeFile=$RUNNER_TEMP/ks/nick.jks"
+            echo "storePassword=$PASS"
+            echo "keyAlias=$ALIAS"
+            echo "keyPassword=$KPASS"
+          } > android/keystore.properties
+          echo "Restored existing key from secret: $NAME"
+          keytool -list -keystore "$RUNNER_TEMP/ks/nick.jks" -storepass "$PASS" | sed -n '2,4p'
+
+      # We have never compiled this Kotlin in the authoring environment, so this
+      # step is also the first real compile. Fix errors here, not on your phone.
+      - name: Assemble release
+        working-directory: android
+        run: |
+          gradle --no-daemon :app:assembleRelease \
+            -PappId="${{ github.event.inputs.app_id || 'com.nick.bridge' }}" \
+            -PversionCode="${{ github.event.inputs.version_code || '2' }}" \
+            -PversionName="${{ github.event.inputs.version_name || '0.2.0' }}"
+
+      - name: Verify the signature is the existing one
+        working-directory: android
+        run: |
+          set -euo pipefail
+          BT=$(ls -d "$HOME"/.gradle/android-sdk*/build-tools/* 2>/dev/null | sort -V | tail -1 || true)
+          APKSIGNER="${BT:+$BT/apksigner}"
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          echo "artifact: $APK"
+          if [ -n "${APKSIGNER:-}" ] && [ -x "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK" | head -8
+          else
+            keytool -printcert -jarfile "$APK" | sed -n '1,8p'
+          fi
+          sha256sum "$APK" > "$APK.sha256"
+          cat "$APK.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nick-bridge-apk
+          path: |
+            android/app/build/outputs/apk/release/*.apk
+            android/app/build/outputs/apk/release/*.sha256

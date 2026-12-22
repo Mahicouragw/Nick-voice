@@ -1,0 +1,22 @@
+# Render blueprint: connect the repo, Render reads this file, done.
+# Free tier works; the service sleeps when idle, so the first request after a
+# nap takes ~20s. Camera and mic need https, which Render gives you.
+services:
+  - type: web
+    name: nick
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 5173
+      - key: GEMINI_API_KEY
+        sync: false          # paste it in the dashboard, never in git
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
