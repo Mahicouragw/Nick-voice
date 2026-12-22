@@ -33,6 +33,9 @@ object NickLink {
         listeners.remove(fn)
     }
 
+    /** Report something that happened outside the socket (a crash, a refusal). */
+    fun note(text: String) = set(text)
+
     private fun set(next: String) {
         state = next
         listeners.toList().forEach { runCatching { it(next) } }
