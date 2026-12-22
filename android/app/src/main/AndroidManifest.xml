@@ -14,6 +14,17 @@
         tools:ignore="QueryAllPackagesPermission"
         xmlns:tools="http://schemas.android.com/tools" />
 
+    <!-- Android 11+ hides other packages unless they are asked for; the phone's
+         speech engine is one of them. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
+
     <application
         android:name=".NickApp"
         android:label="Nick Bridge"
@@ -33,6 +44,11 @@
         <activity
             android:name=".SettingsActivity"
             android:exported="false" />
+
+        <activity
+            android:name=".TalkActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
 
         <!-- The Package Installer's answer to session.commit() lands here. -->
         <receiver

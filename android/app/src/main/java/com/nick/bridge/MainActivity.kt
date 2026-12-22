@@ -105,6 +105,7 @@ class MainActivity : AppCompatActivity() {
         // talking happens in the console: the phone is the hands and eyes, the
         // conversation and the model are on the server
         val bConsole = Button(this).apply { text = "Talk to Nick (opens the console)" }
+        val bTalk = Button(this).apply { text = "🎤 Talk to Nick" }
         val bSettings = Button(this).apply { text = "Settings & updates" }
         val bDisconnect = Button(this).apply { text = "Disconnect" }
         val bChange = Button(this).apply { text = "Change server" }
@@ -134,6 +135,7 @@ class MainActivity : AppCompatActivity() {
             runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(http))) }
         }
 
+        bTalk.setOnClickListener { startActivity(Intent(this, TalkActivity::class.java)) }
         bSettings.setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
 
         // the crash that made people stop trusting this app
@@ -151,13 +153,13 @@ class MainActivity : AppCompatActivity() {
         root.addView(status)
         root.addView(whereLine)
         root.addView(urlField)
-        listOf(connectButton, bConsole, bSettings, bDisconnect, bChange).forEach { root.addView(it) }
+        listOf(connectButton, bTalk, bConsole, bSettings, bDisconnect, bChange).forEach { root.addView(it) }
         setContentView(root)
 
         root.addView(
             TextView(this).apply {
-                text = "Speak in the console: tap the mic there and keep talking — it stays listening, " +
-                    "and Nick answers out loud while it works the phone."
+                text = "Tap Talk to Nick and speak — the phone listens, acts and answers out loud. " +
+                    "The console in Chrome does the same thing with a bigger screen."
                 textSize = 12f
                 setPadding(0, 24, 0, 0)
             },

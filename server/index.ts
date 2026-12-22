@@ -58,7 +58,14 @@ hub.onAttach((sessionId, device) => {
   if (s) {
     s.device = device;
     s.phone = device.label;
+    return;
   }
+  // no browser yet: the phone's own session is real, so its voice commands have
+  // somewhere to run instead of being answered by a simulator
+  const created = newSession(sessionId);
+  created.device = device;
+  created.phone = device.label;
+  liveSession = created.id;
 });
 
 interface Session {
@@ -116,28 +123,61 @@ function cookieOf(header: string | undefined, name: string): string | null {
   return null;
 }
 
+function newSession(sid: string): Session {
+  const sim = new SimDevice(initialState());
+  const s: Session = {
+    id: sid,
+    device: sim,
+    sim,
+    memory: [],
+    running: false,
+    confirms: new Map(),
+    published: [],
+    memories: [],
+    settings: { ...DEFAULT_SETTINGS },
+    turns: [],
+    modelRuns: 0,
+    day: today(),
+  };
+  sessions.set(sid, s);
+  return s;
+}
+
 function sessionFor(req: express.Request, res: express.Response): Session {
   let sid = cookieOf(req.headers.cookie, 'nick_sid');
   if (!sid || !sessions.has(sid)) {
     sid = sid && sessions.has(sid) ? sid : randomUUID().slice(0, 12);
-    const sim = new SimDevice(initialState());
-    sessions.set(sid, {
-      id: sid,
-      device: sim,
-      sim,
-      memory: [],
-      running: false,
-      confirms: new Map(),
-      published: [],
-      memories: [],
-      settings: { ...DEFAULT_SETTINGS },
-      turns: [],
-      modelRuns: 0,
-      day: today(),
-    });
+    newSession(sid);
     res.setHeader('set-cookie', `nick_sid=${sid}; Path=/; Max-Age=31536000; SameSite=Lax`);
   }
   const s = sessions.get(sid)!;
+  liveSession = s.id;
+  return s;
+}
+
+/**
+ * The phone names its own session.
+ *
+ * A phone that talks to us is not a browser with a cookie — it is the device
+ * attached to a session at the other end of a WebSocket. Without this, every
+ * voice command from the app made a *new* session with the simulator in it, and
+ * the agent would cheerfully act on a fake phone. The bridge sends its session id
+ * in the welcome frame, and the app echoes it back in this header.
+ */
+function sessionFromHeader(req: express.Request): Session | null {
+  const id = String(req.headers['x-nick-session'] ?? '').trim();
+  if (!id || id.length > 64) return null;
+
+  const existing = sessions.get(id);
+  if (existing) {
+    liveSession = existing.id;
+    return existing;
+  }
+  const device = hub.deviceFor(id);
+  if (!device) return null; // unknown id and no phone on it: fall through to a cookie session
+  const s = newSession(id);
+  s.device = device;
+  s.phone = device.label;
   liveSession = s.id;
   return s;
 }
@@ -264,7 +304,7 @@ app.post('/api/device', (req, res) => {
 /* --------------------------------------------------------------------- run */
 
 app.post('/api/run', async (req, res) => {
-  const s = sessionFor(req, res);
+  const s = sessionFromHeader(req) ?? sessionFor(req, res);
   const goal = String((req.body as { goal?: string })?.goal ?? '').trim();
   if (!goal) {
     res.status(400).json({ error: 'goal is required' });
@@ -434,7 +474,7 @@ app.post('/api/run', async (req, res) => {
 });
 
 app.post('/api/confirm', (req, res) => {
-  const s = sessionFor(req, res);
+  const s = sessionFromHeader(req) ?? sessionFor(req, res);
   const { id, approve } = req.body as { id?: string; approve?: boolean };
   if (!id) return res.status(400).json({ error: 'id required' });
   const resolve = s.confirms.get(id);
@@ -455,7 +495,7 @@ app.post('/api/settings', (req, res) => {
 });
 
 app.post('/api/stop', (req, res) => {
-  const s = sessionFor(req, res);
+  const s = sessionFromHeader(req) ?? sessionFor(req, res);
   s.abort?.abort();
   for (const [, resolve] of s.confirms) resolve(false);
   s.confirms.clear();
