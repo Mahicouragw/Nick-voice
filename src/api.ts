@@ -3,7 +3,15 @@ export type StreamEvent = {
   text?: string;
   at?: number;
   action?: unknown;
-  observation?: { ok: boolean; note: string; screenHash: string; changed: boolean };
+  observation?: {
+    ok: boolean;
+    note: string;
+    screenHash: string;
+    changed: boolean;
+    /** a JPEG data URL the phone attached — its screen, or its camera */
+    frame?: string;
+    frameSource?: 'screen' | 'camera';
+  };
   confirm?: { id: string; reason: string; screenTitle: string; detail: string };
   screen?: import('../shared/types.ts').Screen;
   data?: any;

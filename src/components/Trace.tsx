@@ -59,10 +59,22 @@ export function Trace({ events }: { events: StreamEvent[] }) {
         }
         if (e.type === 'observation') {
           const ok = e.observation?.ok;
+          // when the device attached a picture, show the thing the agent saw —
+          // "I looked at your camera" is only believable if you can see it too
+          const frame = e.observation?.frame;
           return (
             <div key={i} className={`row row-obs ${ok ? 'ok' : 'bad'}`}>
               <span className="row-icon">{ok ? '✓' : '✗'}</span>
-              <span className="row-text">{e.observation?.note ?? e.text}</span>
+              <span className="row-text">
+                {e.observation?.note ?? e.text}
+                {frame && (
+                  <img
+                    className="row-frame"
+                    src={frame}
+                    alt={e.observation?.frameSource === 'camera' ? 'what the camera saw' : 'what the screen showed'}
+                  />
+                )}
+              </span>
             </div>
           );
         }

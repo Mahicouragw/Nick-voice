@@ -22,6 +22,14 @@ class NickClient(
     private val url: String,
     private val onState: (String) -> Unit,
 ) {
+    private companion object {
+        /** verbs that mean "take a picture of the person holding the phone" */
+        val CAMERA_VERBS = setOf("camera", "look_at_me", "see_me")
+
+        /** verbs whose answer should carry the screen as a picture */
+        val LOOK_VERBS = setOf("look", "screenshot", "spotlight")
+    }
+
     private val main = Handler(Looper.getMainLooper())
     private val http = OkHttpClient.Builder()
         .pingInterval(20, TimeUnit.SECONDS)
@@ -98,14 +106,40 @@ class NickClient(
             ws.send(result(id, false, "the accessibility service is not running", null).toString())
             return
         }
+
+        // "camera" is not a tap: it is five seconds of Camera2 and a JPEG. Doing
+        // that on the main thread would freeze the phone (and trip an ANR), so it
+        // gets its own thread and the reply waits for it.
+        val verb = action.optString("verb")
+        if (verb in CAMERA_VERBS) {
+            lookThroughCamera(ws, id, service)
+            return
+        }
+
         // Accessibility calls must run on the main thread.
         main.post {
             val (ok, note) = service.perform(action)
             // give the UI a beat to settle, then report what the screen looks like now
             main.postDelayed({
                 val screen = try { service.snapshot() } catch (_: Exception) { null }
-                ws.send(result(id, ok, note, screen).toString())
+                // only the verbs that asked to look pay for a JPEG
+                val frame = if (verb in LOOK_VERBS) ScreenCaptureService.frameDataUrl() else null
+                ws.send(result(id, ok, note, screen, frame, if (frame != null) "screen" else null).toString())
             }, 250)
+        }
+    }
+
+    /** One selfie frame, off the main thread, answered honestly either way. */
+    private fun lookThroughCamera(ws: WebSocket, id: Int, service: NickAccessibilityService) {
+        CameraPeek.request(service) { frame, why ->
+            main.post {
+                val screen = try { service.snapshot() } catch (_: Exception) { null }
+                if (frame == null) {
+                    ws.send(result(id, false, "camera: ${why ?: "no frame came back"}", screen).toString())
+                } else {
+                    ws.send(result(id, true, "camera frame attached", screen, frame, "camera").toString())
+                }
+            }
         }
     }
 
@@ -117,16 +151,25 @@ class NickClient(
         }
     }
 
-    private fun result(id: Int, ok: Boolean, note: String, screen: JSONObject?): JSONObject =
-        JSONObject().apply {
-            put("type", "result")
-            put("id", id)
-            put("ok", ok)
-            put("note", note)
-            if (screen != null) put("screen", screen)
-            // the vision fallback: only attached when asked for, never on every tap
-            ScreenCaptureService.frameDataUrl()?.let { put("frame", it) }
+    private fun result(
+        id: Int,
+        ok: Boolean,
+        note: String,
+        screen: JSONObject?,
+        frame: String? = null,
+        frameSource: String? = null,
+    ): JSONObject = JSONObject().apply {
+        put("type", "result")
+        put("id", id)
+        put("ok", ok)
+        put("note", note)
+        if (screen != null) put("screen", screen)
+        // the vision fallback: only attached when the action asked to look
+        if (frame != null) {
+            put("frame", frame)
+            put("frameSource", frameSource ?: "screen")
         }
+    }
 
     fun isConnected() = connected
 }

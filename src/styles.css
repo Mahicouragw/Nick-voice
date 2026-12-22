@@ -204,6 +204,17 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .row { display: flex; gap: 9px; align-items: flex-start; font-size: 13.5px; }
 .row-icon { flex: 0 0 16px; text-align: center; color: var(--dim); font-size: 12px; padding-top: 2px; }
 .row-text { flex: 1; }
+
+/* the picture the device attached: small enough for a trace, big enough to
+   recognise a face or a game board */
+.row-frame {
+  display: block;
+  margin-top: 8px;
+  max-width: 240px;
+  max-height: 240px;
+  border-radius: 8px;
+  border: 1px solid var(--line, #2a2f3a);
+}
 .row-user {
   align-self: flex-end; background: linear-gradient(135deg, rgba(107, 140, 255, 0.22), rgba(124, 247, 212, 0.12));
   border: 1px solid rgba(107, 140, 255, 0.32); color: #eaf0ff;

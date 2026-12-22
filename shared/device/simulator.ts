@@ -785,6 +785,11 @@ export class SimDevice implements Device {
           note = `waited ${ms}ms`;
           break;
         }
+        case 'camera': {
+          // the simulator has no lens; a phone answers this with a real frame
+          note = 'no camera on the simulator — this one answers on a phone';
+          break;
+        }
         case 'screenshot':
         case 'look':
         case 'spotlight': {

@@ -56,6 +56,10 @@ export class BridgeDevice implements Device {
       }, 15_000);
     });
     if (result.screen) this.last = result.screen as Screen;
+    // the phone can attach a JPEG (its screen, or its camera) to the result.
+    // Passing it through is what lets the model look instead of guess.
+    const frame = typeof result.frame === 'string' ? result.frame : undefined;
+    const frameSource = result.frameSource === 'camera' ? ('camera' as const) : ('screen' as const);
     const after = this.observe();
     return {
       ok: !!result.ok,
@@ -64,6 +68,7 @@ export class BridgeDevice implements Device {
       screenHash: hashScreen(after),
       changed: hashScreen(before ? after : after) !== before,
       blocked: result.blocked,
+      ...(frame ? { frame, frameSource } : {}),
     };
   }
 

@@ -29,6 +29,14 @@ export interface PlanContext {
   lastFailure?: string;
   /** steps already executed in this run */
   done?: string[];
+  /**
+   * A picture the device just took — its screen, or its camera.
+   *
+   * This is the difference between guessing what is on a game board and seeing
+   * it. It is optional because a frame costs a vision call, and most steps do
+   * not need one.
+   */
+  frame?: { dataUrl: string; source: 'screen' | 'camera' };
 }
 
 export interface Plan {
@@ -95,6 +103,14 @@ export class OfflinePlanner implements Planner {
       }
     }
 
+    if (/\b(look at me|look at us|see me|can you see me|who is this|what do you see|take a (photo|picture) of me)\b/i.test(text)) {
+      return {
+        say: 'Let me look.',
+        source: 'heuristic',
+        steps: [{ verb: 'camera' }],
+      };
+    }
+
     if (/\b(what|how|why|who|when|explain|tell me|search|look up)\b/i.test(text)) {
       const q = text.replace(/^(please\s+)?(search|look up|google|tell me about)\s+/i, '').replace(/\?$/, '');
       return {
@@ -122,7 +138,14 @@ export class OfflinePlanner implements Planner {
 
 /* ------------------------------------------------------------------ llm */
 
-type ChatFn = (messages: { role: 'system' | 'user' | 'assistant'; content: string }[], opts?: { json?: boolean }) => Promise<string>;
+export type ChatPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
+type ChatFn = (
+  messages: { role: 'system' | 'user' | 'assistant'; content: string | ChatPart[] }[],
+  opts?: { json?: boolean },
+) => Promise<string>;
 
 const SYSTEM = `You are Nick, an agent that controls an Android phone by looking at its screen and performing actions.
 You do not chat about what you would do — you emit actions, one screen at a time.
@@ -153,6 +176,7 @@ ACTIONS (exact shapes)
 {"verb":"deep_link","url":"instagram://camera"}
 {"verb":"wait","ms":400}
 {"verb":"look","note":"check whether the post is live"}
+{"verb":"camera","note":"see who is holding the phone"}      // one selfie frame, then you can see them
 {"verb":"tool","name":"browse","args":{"url":"https://example.com"}}
 {"verb":"say","text":"I'll need you to enter the password."}
 {"verb":"spotlight","target":{"label":"Settings"},"text":"this one"}
@@ -216,6 +240,9 @@ export class LlmPlanner implements Planner {
       '',
       'ALREADY DONE THIS RUN:',
       done,
+      ctx.frame
+        ? `\nA PICTURE FROM THE ${ctx.frame.source === 'camera' ? 'CAMERA — the person holding the phone is in front of it' : 'SCREEN'} IS ATTACHED to this message. Look at it before you answer, and describe what you actually see, not what you expect.`
+        : '',
       repair && ctx.lastFailure ? `\nTHE LAST STEP FAILED: ${ctx.lastFailure}\nPlan a different way. Do not repeat the failed action.` : '',
     ]
       .filter(Boolean)
@@ -223,10 +250,17 @@ export class LlmPlanner implements Planner {
   }
 
   private async ask(ctx: PlanContext, repair: boolean): Promise<Plan> {
+    const text = this.buildUser(ctx, repair);
+    const content: string | ChatPart[] = ctx.frame
+      ? [
+          { type: 'text', text },
+          { type: 'image_url', image_url: { url: ctx.frame.dataUrl } },
+        ]
+      : text;
     const raw = await this.chat(
       [
         { role: 'system', content: SYSTEM },
-        { role: 'user', content: this.buildUser(ctx, repair) },
+        { role: 'user', content },
       ],
       { json: true },
     );

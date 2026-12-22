@@ -102,7 +102,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         connectButton = Button(this).apply { text = "Connect" }
-        val bConsole = Button(this).apply { text = "Open the Nick console" }
+        // talking happens in the console: the phone is the hands and eyes, the
+        // conversation and the model are on the server
+        val bConsole = Button(this).apply { text = "Talk to Nick (opens the console)" }
         val bSettings = Button(this).apply { text = "Settings & updates" }
         val bDisconnect = Button(this).apply { text = "Disconnect" }
         val bChange = Button(this).apply { text = "Change server" }
@@ -151,6 +153,15 @@ class MainActivity : AppCompatActivity() {
         root.addView(urlField)
         listOf(connectButton, bConsole, bSettings, bDisconnect, bChange).forEach { root.addView(it) }
         setContentView(root)
+
+        root.addView(
+            TextView(this).apply {
+                text = "Speak in the console: tap the mic there and keep talking — it stays listening, " +
+                    "and Nick answers out loud while it works the phone."
+                textSize = 12f
+                setPadding(0, 24, 0, 0)
+            },
+        )
 
         if (NickAccessibilityService.instance == null) {
             root.addView(
