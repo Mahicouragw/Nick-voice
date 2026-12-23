@@ -162,3 +162,48 @@ fun modelLine(base: String): String {
         "${e.javaClass.simpleName}: ${e.message ?: "no answer"}"
     }
 }
+
+/**
+ * Which of the pasted keys actually answers.
+ *
+ * "online (gemini, groq, openrouter, ollama)" means four keys reached the server. It
+ * does not mean four of them work — a truncated key, a key for another service, an
+ * exhausted free quota and a retired model all look identical from outside. This asks
+ * the server to spend four tiny calls and say, per key, what happened.
+ */
+fun keysLine(base: String): String {
+    return try {
+        val client = OkHttpClient.Builder()
+            .connectTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .build()
+        client.newCall(Request.Builder().url("$base/api/model/check").build()).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful || body.isBlank()) return "keys: unknown (HTTP ${response.code})"
+            val obj = JSONObject(body)
+            if (obj.optBoolean("busy", false)) return "keys: already being checked — ask again in a few seconds"
+            if (!obj.optBoolean("configured", false)) return "keys: none reached this server"
+            val results = obj.optJSONArray("results") ?: return "keys: none"
+            val parts = buildList {
+                for (i in 0 until results.length()) {
+                    val r = results.getJSONObject(i)
+                    val id = r.optString("id", "?")
+                    when (r.optString("status", "")) {
+                        "ok" -> {
+                            val ms = r.optLong("ms", 0)
+                            val model = r.optString("model", "").take(28)
+                            add("$id ✓ ${ms}ms" + if (model.isBlank()) "" else " ($model)")
+                        }
+                        "auth" -> add("$id ✗ rejected")
+                        "quota" -> add("$id ✗ quota used up")
+                        "model" -> add("$id ✗ model retired")
+                        else -> add("$id ✗ no answer")
+                    }
+                }
+            }
+            "keys: " + parts.joinToString(" · ")
+        }
+    } catch (e: Exception) {
+        "keys: ${e.javaClass.simpleName}: ${e.message ?: "no answer"}"
+    }
+}

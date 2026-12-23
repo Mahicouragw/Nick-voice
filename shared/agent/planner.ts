@@ -378,7 +378,11 @@ export class HybridPlanner implements Planner {
         const p = await this.model.plan(ctx);
         if (p.steps.length || p.say) return p;
       } catch (err) {
-        return { ...quick, say: `${quick.say}\n\n(the model call failed: ${(err as Error).message})` };
+        // Never spoken. A provider's HTTP error is operator information — the reason a
+        // key is rejected belongs on the diagnostics screen, not in the person's ear.
+        // What they hear is the best thing the recipes and the browser can do.
+        console.error('  plan: model call failed —', (err as Error).message);
+        return quick;
       }
     }
     return quick;

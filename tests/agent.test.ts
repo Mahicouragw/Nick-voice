@@ -1026,3 +1026,32 @@ test('a key is found under the names people actually type, and by its shape', as
   assert.deepEqual(ids({}), []);
   assert.deepEqual(ids({ NICK_DISABLE_MODEL: '1', GROQ_API_KEY: 'gsk_x' }), []);
 });
+
+/**
+ * A provider's HTTP error is operator information, not something to say out loud.
+ *
+ * "Google Gemini (free tier): 400 API key not valid" reached the person's ear through
+ * the planner's own apology. The diagnostics screen is where that belongs; what the
+ * person hears is the best the recipes and the browser can do.
+ */
+test('a model that fails never puts its error in the answer', async () => {
+  const { HybridPlanner, OfflinePlanner } = await import('../shared/agent/planner.ts');
+
+  const broken = {
+    name: 'broken model',
+    canRepair: false,
+    async plan(): Promise<never> {
+      throw new Error('Google Gemini (free tier): 400 API key not valid. Please pass a valid API key.');
+    },
+    async repair() {
+      return null;
+    },
+  };
+
+  const planner = new HybridPlanner(new OfflinePlanner(), broken as never);
+  const plan = await planner.plan({ goal: 'open youtube', device: {} as never });
+
+  assert.ok(!/api key|400|gemini|failed/i.test(plan.say), `the answer leaked plumbing: ${plan.say}`);
+  // and it still does something useful rather than giving up
+  assert.ok(plan.steps.length > 0, 'the working recipe was thrown away with the failed model');
+});

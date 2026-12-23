@@ -209,6 +209,7 @@ class MainActivity : AppCompatActivity() {
                 // the line that ends the argument about keys: the server says whether
                 // it sees one, and the deploy says how old it is
                 lines.appendLine("model: " + modelLine(base))
+                lines.appendLine(keysLine(base))
                 runOnUiThread { whyLine.text = lines.toString().trim() }
             }.start()
         }

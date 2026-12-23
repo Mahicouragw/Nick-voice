@@ -51,6 +51,7 @@ object Doctor {
         log("1/3 health: " + http(client, "$base/api/health"))
         // "I pasted the key and it still says no key": this single line answers it
         log("model: " + model(client, base))
+        log(keysLine(base))
 
         val token = http(client, "$base/api/bridge/token")
         log("2/3 bridge token: $token" + when {
