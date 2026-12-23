@@ -12,6 +12,8 @@ import android.graphics.Typeface
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Spinner
+import android.widget.ArrayAdapter
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -43,6 +45,10 @@ class TalkActivity : AppCompatActivity() {
     @Volatile private var wantListening = false
     @Volatile private var busy = false
     private var base: String? = null
+    /** the sentence that started the current run, for the language of the answer */
+    @Volatile private var saidLang = "en-IN"
+    /** true between speak() and the utterance finishing, so the mic can barge in */
+    @Volatile private var speaking = false
 
     private val session: String? get() = NickLink.session
 
@@ -68,6 +74,23 @@ class TalkActivity : AppCompatActivity() {
             setPadding(0, 8, 0, 16)
         }
         root.addView(status)
+
+        // Answering a Telugu question in an English voice is the same as not
+        // answering. Auto follows the script of what was just said; the picker is
+        // there for romanised speech ("open cheyandi"), which looks like English.
+        val langs = Voice.Choice.entries.map { it.label }
+        val picker = Spinner(this).apply {
+            adapter = ArrayAdapter(this@TalkActivity, android.R.layout.simple_spinner_dropdown_item, langs)
+            setSelection(Voice.choice(this@TalkActivity).ordinal, false)
+            onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
+                    Voice.setChoice(this@TalkActivity, Voice.Choice.entries[position])
+                    applyTtsLanguage(Locale.getDefault())
+                }
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            }
+        }
+        root.addView(picker)
 
         mic = Button(this).apply {
             text = "🎤 Tap and speak"
@@ -101,7 +124,16 @@ class TalkActivity : AppCompatActivity() {
             runOnUiThread {
                 if (code != TextToSpeech.SUCCESS) {
                     append("(this phone has no text-to-speech — Nick will answer in text only)")
+                    return@runOnUiThread
                 }
+                applyTtsLanguage(Locale.getDefault())
+                // the microphone comes back the moment Nick stops talking
+                tts?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) { speaking = true }
+                    override fun onDone(utteranceId: String?) { speaking = false; resumeAfterSpeaking() }
+                    @Deprecated("the platform still calls this one")
+                    override fun onError(utteranceId: String?) { speaking = false; resumeAfterSpeaking() }
+                })
             }
         }
 
@@ -119,6 +151,35 @@ class TalkActivity : AppCompatActivity() {
         } else {
             "connected · session ${session?.take(6)}…"
         }
+        // a conversation screen that needs a tap before every sentence is not a
+        // conversation. If the phone is attached and the mic is allowed, start.
+        if (!session.isNullOrBlank() && !wantListening && !busy &&
+            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            startListening()
+        }
+    }
+
+    /**
+     * Set the voice for the language of the answer, falling back to the closest
+     * thing this phone actually has installed. A missing Telugu voice must not
+     * silence Nick — an English voice reading Telugu is odd, silence is broken.
+     */
+    private fun applyTtsLanguage(fallback: Locale) {
+        val engine = tts ?: return
+        val wanted = Voice.localeFor(this, saidLang)
+        val available = runCatching { engine.isLanguageAvailable(wanted) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+        val chosen = if (available >= TextToSpeech.LANG_AVAILABLE) wanted else fallback
+        runCatching { engine.language = chosen }
+        if (available < TextToSpeech.LANG_AVAILABLE && Voice.choice(this) == Voice.Choice.AUTO) {
+            status.text = "no ${wanted.displayLanguage} voice on this phone — speaking ${chosen.displayLanguage}"
+        }
+    }
+
+    /** After Nick finishes a sentence, the mic comes back without a tap. */
+    private fun resumeAfterSpeaking() {
+        if (!wantListening || busy) return
+        runOnUiThread { runCatching { recognizer?.cancel(); recognizer?.startListening(intent()) } }
     }
 
     override fun onDestroy() {
@@ -162,10 +223,19 @@ class TalkActivity : AppCompatActivity() {
 
     private fun intent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        // the phone's own language, which for this user is usually not English
-        putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+        // the chosen language, or the phone's own — which for this person is
+        // usually not English. Both extras are set because engines disagree about
+        // which one they honour.
+        val chosen = Voice.choice(this@TalkActivity)
+        val tag = if (chosen == Voice.Choice.AUTO) Locale.getDefault().toLanguageTag() else chosen.tag
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, tag)
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        // stop guessing when the person stops talking: this is what makes it feel
+        // like a conversation instead of a dictation app
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
     }
 
     private fun buildRecognizer(): SpeechRecognizer =
@@ -211,13 +281,40 @@ class TalkActivity : AppCompatActivity() {
                     status.text = "listening… speak"
                 }
 
-                override fun onBeginningOfSpeech() {}
+                override fun onBeginningOfSpeech() {
+                    // barge-in: a person who starts talking has stopped listening
+                    if (speaking) {
+                        speaking = false
+                        runCatching { tts?.stop() }
+                        status.text = "listening… (cut Nick off)"
+                    }
+                }
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() {}
                 override fun onEvent(eventType: Int, params: Bundle?) {}
             })
         }
+
+    /**
+     * Come back to listening after a run or a reply, without a tap.
+     *
+     * restartIfWanted() respects a deliberate stop; this one is the opposite: the
+     * conversation is supposed to continue, so the mic opens again by itself.
+     */
+    private fun resumeListening() {
+        if (busy || base == null) return
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            status.text = "microphone permission is off — Settings → Access → Microphone"
+            return
+        }
+        if (recognizer == null) recognizer = buildRecognizer()
+        wantListening = true
+        mic.text = "⏹ Listening — tap to stop"
+        status.text = "listening…"
+        runCatching { recognizer?.cancel(); recognizer?.startListening(intent()) }
+            .onFailure { status.text = "microphone: ${it.message}" }
+    }
 
     private fun restartIfWanted() {
         if (!wantListening || busy) return
@@ -237,6 +334,7 @@ class TalkActivity : AppCompatActivity() {
         stopListening()
         mic.text = "… Nick is working"
         append("\nYou: $goal")
+        saidLang = Voice.tagFor(this, goal)
         val sessionId = session
 
         io.execute {
@@ -251,7 +349,7 @@ class TalkActivity : AppCompatActivity() {
                         append("! $message")
                         status.text = message
                         mic.text = "🎤 Tap and speak"
-                        restartIfWanted()
+                        resumeListening()
                     }
                 },
             )
@@ -259,7 +357,7 @@ class TalkActivity : AppCompatActivity() {
                 if (busy) {
                     busy = false
                     mic.text = "🎤 Tap and speak"
-                    restartIfWanted()
+                    resumeListening()
                 }
             }
         }
@@ -300,7 +398,9 @@ class TalkActivity : AppCompatActivity() {
                 busy = false
                 mic.text = "🎤 Tap and speak"
                 status.text = "ready"
-                restartIfWanted()
+                // the next sentence usually comes straight after the reply, so the
+                // mic waits for the voice to finish rather than opening under it
+                if (!speaking) resumeListening()
             }
         }
     }
@@ -337,7 +437,8 @@ class TalkActivity : AppCompatActivity() {
                 append("\n(stopped)")
                 mic.text = "🎤 Tap and speak"
                 runCatching { tts?.stop() }
-                restartIfWanted()
+                speaking = false
+                resumeListening()
             }
         }
     }
@@ -345,7 +446,13 @@ class TalkActivity : AppCompatActivity() {
     /* ------------------------------------------------------------------- text */
 
     private fun speak(text: String) {
-        runCatching { tts?.speak(text, TextToSpeech.QUEUE_ADD, null, "nick") }
+        val said = Voice.speakable(text)
+        if (said.isEmpty()) return
+        applyTtsLanguage(Locale.getDefault())
+        speaking = true
+        runCatching {
+            tts?.speak(said, TextToSpeech.QUEUE_FLUSH, null, "nick-" + System.currentTimeMillis())
+        }
     }
 
     private fun append(line: String) {
