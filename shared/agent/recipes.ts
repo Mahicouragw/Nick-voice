@@ -903,6 +903,106 @@ export const RECIPES: Recipe[] = [
       };
     },
   },
+
+  /* ------------------------------------------------------------------------
+   * THE PHONE'S SWITCHES
+   *
+   * Volume, media buttons, the notification shade, the quick panel, a screenshot, the
+   * lock screen. All of these are things a person asks for out loud while their hands
+   * are busy — which is the only reason a voice assistant exists.
+   * --------------------------------------------------------------------- */
+
+  {
+    id: 'volume.set',
+    title: 'Change the volume',
+    build: (text) => {
+      const t = text.trim();
+      const direction =
+        /\b(?:volume|sound|audio|awaaz|awaz)\b.*\b(?:up|louder|increase|raise|more|boost)\b/i.test(t) ||
+        /\b(?:louder|increase the volume|turn it up|turn up)\b/i.test(t)
+          ? 'up'
+          : /\b(?:volume|sound|audio|awaaz|awaz)\b.*\b(?:down|lower|decrease|less|reduce)\b/i.test(t) ||
+              /\b(?:quieter|lower the volume|turn it down|turn down)\b/i.test(t)
+            ? 'down'
+            : /\b(?:unmute|sound on|turn the sound back on)\b/i.test(t)
+              ? 'unmute'
+              : /\b(?:mute|silence|silent mode|sound off)\b/i.test(t)
+                ? 'mute'
+                : /\b(?:full volume|max volume|maximum volume|volume full|volume max)\b/i.test(t)
+                  ? 'max'
+                  : null;
+      if (!direction) return null;
+      return {
+        say: {
+          up: 'Louder.',
+          down: 'Quieter.',
+          mute: 'Muted.',
+          unmute: 'Sound back on.',
+          max: 'Full volume.',
+        }[direction],
+        source: 'recipe',
+        recipeId: 'volume.set',
+        steps: [{ verb: 'volume', direction } as Action],
+      };
+    },
+  },
+  {
+    id: 'media.key',
+    title: 'Play, pause, next or previous',
+    build: (text) => {
+      const t = text.trim();
+      // only the words that mean the *media buttons* — "play lofi" is a different job
+      const control =
+        /^(?:next|skip)(?:\s+(?:song|track|music))?[.!]?$/i.test(t) || /\bnext (?:song|track)\b/i.test(t)
+          ? 'next'
+          : /^(?:previous|prev|last)(?:\s+(?:song|track))?[.!]?$/i.test(t) || /\bprevious (?:song|track)\b/i.test(t)
+            ? 'previous'
+            : /^(?:pause|pause music|pause the music|pause the song)[.!]?$/i.test(t) || /\bpause (?:music|song|playback)\b/i.test(t)
+              ? 'pause'
+              : /^(?:resume|continue|play music|resume music)[.!]?$/i.test(t)
+                ? 'play'
+                : null;
+      if (!control) return null;
+      return {
+        say: { next: 'Next.', previous: 'Previous.', pause: 'Paused.', play: 'Playing.' }[control as 'next'],
+        source: 'recipe',
+        recipeId: 'media.key',
+        steps: [{ verb: 'media', control } as Action],
+      };
+    },
+  },
+  {
+    id: 'global.gesture',
+    title: 'Notifications, quick settings, screenshot, lock',
+    build: (text) => {
+      const t = text.trim();
+      const name =
+        /\b(?:take\s+a\s+)?screenshot\b/i.test(t) && /\b(?:take|grab|capture)\b/i.test(t)
+          ? 'screenshot'
+          : /\b(?:notification|notifications)\b/i.test(t) && /\b(?:open|show|pull|see|check|clear)\b/i.test(t)
+            ? 'notifications'
+            : /\b(?:quick\s+settings|quick\s+panel|control\s+panel|toggles)\b/i.test(t)
+              ? 'quicksettings'
+              : /\block\s+(?:the\s+)?(?:phone|screen|device)\b/i.test(t) || /\b(?:phone|screen|device)\s+lock\b/i.test(t)
+                ? 'lock'
+                : /\bpower\s+(?:menu|options|button)\b/i.test(t)
+                  ? 'power'
+                  : null;
+      if (!name) return null;
+      return {
+        say: {
+          screenshot: 'Screenshot.',
+          notifications: 'Notifications.',
+          quicksettings: 'Quick settings.',
+          lock: 'Locking.',
+          power: 'Power menu.',
+        }[name],
+        source: 'recipe',
+        recipeId: 'global.gesture',
+        steps: [{ verb: 'global', name } as Action],
+      };
+    },
+  },
 ];
 
 

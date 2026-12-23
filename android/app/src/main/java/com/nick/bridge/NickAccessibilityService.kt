@@ -105,6 +105,9 @@ class NickAccessibilityService : AccessibilityService() {
                 else false to "the screen did not move — this app may not accept a swipe here"
             }
             "scroll" -> scroll(action.optString("direction", "down"), action.optInt("amount", 0))
+            "volume" -> volume(action.optString("direction", "up"))
+            "media" -> media(action.optString("control", "toggle"))
+            "global" -> global(action.optString("name", ""))
             "open_app" -> openApp(action.getString("app"))
             // One verb for the whole Android intent vocabulary: an alarm, a timer, a
             // settings page, a calendar entry, a navigation request. Each of these used
@@ -358,6 +361,83 @@ class NickAccessibilityService : AccessibilityService() {
         } catch (e: Exception) {
             false to "no dialler on this phone"
         }
+    }
+
+    /**
+     * The volume rocker and the headset buttons, without touching the phone.
+     *
+     * These are ordinary Android calls an app is allowed to make, so a phone lying on a
+     * table can be made louder, quieter, silenced or paused by asking it.
+     */
+    private fun volume(direction: String): Pair<Boolean, String> {
+        val am = getSystemService(android.media.AudioManager::class.java)
+            ?: return false to "this phone has no audio control"
+        val flags = android.media.AudioManager.FLAG_SHOW_UI
+        return try {
+            when (direction) {
+                "up", "louder" -> {
+                    am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_RAISE, flags)
+                    true to "volume up"
+                }
+                "down", "quieter" -> {
+                    am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_LOWER, flags)
+                    true to "volume down"
+                }
+                "mute", "silent" -> {
+                    am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_MUTE, flags)
+                    true to "muted"
+                }
+                "unmute" -> {
+                    am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_UNMUTE, flags)
+                    true to "unmuted"
+                }
+                "max", "full" -> {
+                    val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+                    am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, max, flags)
+                    true to "volume at maximum"
+                }
+                else -> false to "unknown volume direction"
+            }
+        } catch (e: SecurityException) {
+            false to "this phone does not allow apps to change the volume"
+        }
+    }
+
+    /** Play, pause, next, previous — the same events a headset button sends. */
+    private fun media(control: String): Pair<Boolean, String> {
+        val am = getSystemService(android.media.AudioManager::class.java)
+            ?: return false to "this phone has no media control"
+        val key = when (control) {
+            "play", "resume" -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY
+            "pause" -> android.view.KeyEvent.KEYCODE_MEDIA_PAUSE
+            "toggle", "playpause" -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            "next" -> android.view.KeyEvent.KEYCODE_MEDIA_NEXT
+            "previous", "prev" -> android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "stop" -> android.view.KeyEvent.KEYCODE_MEDIA_STOP
+            else -> return false to "unknown media control"
+        }
+        return try {
+            am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, key))
+            am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, key))
+            true to "media $control"
+        } catch (e: Exception) {
+            false to "this phone did not accept the media key"
+        }
+    }
+
+    /** The gestures Android reserves for accessibility: shade, panel, screenshot, lock. */
+    private fun global(name: String): Pair<Boolean, String> {
+        val code = when (name) {
+            "notifications", "shade" -> GLOBAL_ACTION_NOTIFICATIONS
+            "quicksettings", "quick", "panel" -> GLOBAL_ACTION_QUICK_SETTINGS
+            "screenshot" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) GLOBAL_ACTION_TAKE_SCREENSHOT else -1
+            "lock" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) GLOBAL_ACTION_LOCK_SCREEN else -1
+            "power", "powermenu" -> GLOBAL_ACTION_POWER_DIALOG
+            "recent", "recents" -> GLOBAL_ACTION_RECENTS
+            else -> -1
+        }
+        if (code < 0) return false to "this Android version has no \"$name\" gesture"
+        return performGlobalAction(code) to name
     }
 
     /**

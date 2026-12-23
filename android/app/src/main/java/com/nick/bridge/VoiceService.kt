@@ -125,6 +125,35 @@ class VoiceService : Service() {
     /** until this moment, sentences need no wake word (set by saying it) */
     @Volatile private var awakeUntil = 0L
 
+    /** the last time the recogniser said anything at all — the watchdog's one input */
+    @Volatile private var lastSign = System.currentTimeMillis()
+
+    /** consecutive failures, so a recogniser that has stopped working is replaced */
+    private var failures = 0
+
+    /**
+     * A recogniser that has gone quiet.
+     *
+     * Android's SpeechRecognizer goes silent in a predictable set of places: after
+     * another app takes the microphone, after the screen has been off a while, and —
+     * the one everybody notices — when you switch to another app while it is listening.
+     * There is no callback for "I have stopped working", so the only honest signal is
+     * silence: if nothing has been heard for twenty seconds while we believe we are
+     * listening, we are not.
+     */
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (!keepListening) return
+            val quietFor = System.currentTimeMillis() - lastSign
+            if (!busy && !speaking && quietFor > 20_000) {
+                note("restarting the microphone")
+                lastSign = System.currentTimeMillis()
+                rebuild()
+            }
+            main.postDelayed(this, 6_000)
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -154,6 +183,7 @@ class VoiceService : Service() {
         recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply { setRecognitionListener(listener) }
         keepListening = true
         listen()
+        main.postDelayed(watchdog, 6_000)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -172,6 +202,7 @@ class VoiceService : Service() {
         runCatching { recognizer?.destroy() }
         recognizer = null
         runCatching { tts?.stop(); tts?.shutdown() }
+        Sounds.release()
         io.shutdownNow()
         super.onDestroy()
     }
@@ -190,6 +221,22 @@ class VoiceService : Service() {
         main.postDelayed({ if (keepListening && !busy && !speaking) listen() }, 250)
     }
 
+    /** Throw the recogniser away and build a new one — the only cure for a dead one. */
+    private fun rebuild() {
+        if (!keepListening) return
+        runCatching { recognizer?.cancel() }
+        runCatching { recognizer?.destroy() }
+        recognizer = runCatching {
+            SpeechRecognizer.createSpeechRecognizer(this).apply { setRecognitionListener(listener) }
+        }.getOrNull()
+        lastSign = System.currentTimeMillis()
+        if (recognizer == null) {
+            main.postDelayed({ rebuild() }, 2_000)
+            return
+        }
+        listen()
+    }
+
     private fun intent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
         val chosen = Voice.choice(this@VoiceService)
@@ -203,7 +250,7 @@ class VoiceService : Service() {
     }
 
     private val listener = object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) { note("listening") }
+        override fun onReadyForSpeech(params: Bundle?) { lastSign = System.currentTimeMillis(); note("listening") }
         override fun onBeginningOfSpeech() {
             // barge-in: a person talking has stopped listening to the answer
             if (speaking) {
@@ -217,11 +264,13 @@ class VoiceService : Service() {
         override fun onEvent(eventType: Int, params: Bundle?) {}
 
         override fun onPartialResults(partialResults: Bundle?) {
+            lastSign = System.currentTimeMillis()
             val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
             if (!text.isNullOrBlank() && !busy) note("“$text”")
         }
 
         override fun onResults(results: Bundle?) {
+            lastSign = System.currentTimeMillis()
             val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()?.trim().orEmpty()
             if (text.isEmpty()) {
@@ -232,10 +281,26 @@ class VoiceService : Service() {
         }
 
         override fun onError(error: Int) {
+            lastSign = System.currentTimeMillis()
             when (error) {
                 SpeechRecognizer.ERROR_NO_MATCH,
-                SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> resume()
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                    failures = 0
+                    resume()
+                }
+
+                // "busy" and "client" both mean the recogniser is in a state it will
+                // not leave by itself; a few in a row and it is replaced
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                SpeechRecognizer.ERROR_CLIENT -> {
+                    failures++
+                    if (failures >= 3) {
+                        failures = 0
+                        main.postDelayed({ rebuild() }, 800)
+                    } else {
+                        main.postDelayed({ resume() }, 600)
+                    }
+                }
 
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                     note("microphone permission is off — Settings → Access → Microphone")
@@ -243,7 +308,15 @@ class VoiceService : Service() {
                 }
 
                 SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> main.postDelayed({ resume() }, 3_000)
-                else -> resume()
+                else -> {
+                    failures++
+                    if (failures >= 3) {
+                        failures = 0
+                        main.postDelayed({ rebuild() }, 800)
+                    } else {
+                        resume()
+                    }
+                }
             }
         }
     }
@@ -279,12 +352,16 @@ class VoiceService : Service() {
         }
 
         val command = withoutWakeWord(text)
-        if (saidWake) awakeUntil = System.currentTimeMillis() + AWAKE_MS
-        if (command.isBlank()) {
-            // just the name: answer it, and stay listening for the sentence
+        if (saidWake) {
+            awakeUntil = System.currentTimeMillis() + AWAKE_MS
+            // heard, not answered: a pip says "go on" without talking over you
+            Sounds.wake()
             note("listening")
-            speak(if (Voice.detect(text) == "en-IN") "Yes?" else "చెప్పండి")
-            main.postDelayed({ resume() }, 500)
+        }
+        if (command.isBlank()) {
+            // just the name — one tone, and the microphone stays open for the sentence
+            awakeUntil = System.currentTimeMillis() + AWAKE_MS
+            resume()
             return
         }
 
@@ -332,6 +409,7 @@ class VoiceService : Service() {
             return
         }
         busy = true
+        Sounds.start()
         saidLang = Voice.tagFor(this, goal)
         note("working: $goal")
         runCatching { recognizer?.cancel() }
@@ -346,8 +424,10 @@ class VoiceService : Service() {
                 onError = { message ->
                     main.post {
                         busy = false
+                        awakeUntil = System.currentTimeMillis() + AWAKE_MS
                         note(message.take(60))
                         speak(message)
+                        Sounds.failed()
                         resume()
                     }
                 },
@@ -384,6 +464,8 @@ class VoiceService : Service() {
 
             "done" -> {
                 busy = false
+                awakeUntil = System.currentTimeMillis() + AWAKE_MS
+                Sounds.done()
                 note("listening")
                 resume()
             }
