@@ -503,6 +503,41 @@ export const RECIPES: Recipe[] = [
     },
   },
   {
+    id: 'follow.swipe',
+    title: 'Swipe the screen in a direction',
+    build: (text) => {
+      // "next photo" is a swipe left in every gallery, story and feed there is
+      const next = /\b(next|forward)\s+(page|photo|picture|image|story|slide|reel|video|tab)\b/i.test(text) ||
+        /^next(\s+one)?[.!]?$/i.test(text.trim());
+      const prev = /\b(previous|prev|last|back)\s+(page|photo|picture|image|story|slide|reel|video|tab)\b/i.test(text) ||
+        /^previous(\s+one)?[.!]?$/i.test(text.trim());
+      const m = text.match(/\bswipe\s+(up|down|left|right)\b/i);
+      const dir = (m?.[1]?.toLowerCase() ?? (next ? 'left' : prev ? 'right' : null)) as
+        | 'up' | 'down' | 'left' | 'right' | null;
+      if (!dir) return null;
+      const times = /(twice|two|more|again)/i.test(text) ? 2 : 1;
+      // fractions of the real display: the same two numbers work on every phone, in
+      // both orientations, and the device clamps them to the screen it actually has
+      const points = {
+        down: [{ x: 0.5, y: 0.72 }, { x: 0.5, y: 0.28 }],
+        up: [{ x: 0.5, y: 0.28 }, { x: 0.5, y: 0.72 }],
+        left: [{ x: 0.82, y: 0.5 }, { x: 0.18, y: 0.5 }],
+        right: [{ x: 0.18, y: 0.5 }, { x: 0.82, y: 0.5 }],
+      }[dir] as [{ x: number; y: number }, { x: number; y: number }];
+      const steps: Action[] = Array.from(
+        { length: times },
+        () =>
+          ({
+            verb: 'swipe',
+            from: points[0],
+            to: points[1],
+            durationMs: dir === 'left' || dir === 'right' ? 200 : 260,
+          }) satisfies Action,
+      );
+      return { say: `Swiping ${dir}.`, source: 'recipe', recipeId: 'follow.swipe', steps };
+    },
+  },
+  {
     id: 'follow.tap',
     title: 'Tap a named control on this screen',
     build: (text, ctx) => {

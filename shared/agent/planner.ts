@@ -216,7 +216,10 @@ ACTIONS (exact shapes)
 {"verb":"clear"}
 {"verb":"key","key":"back"}                                  // back|home|recents|enter
 {"verb":"scroll","direction":"down","amount":400}
-{"verb":"swipe","from":{"x":200,"y":700},"to":{"x":200,"y":200}}
+{"verb":"swipe","from":{"x":0.8,"y":0.5},"to":{"x":0.2,"y":0.5}}   // points are 0..1 of the screen — use these, not pixels
+Swipe directions: a finger moving up reveals what is below (content goes down); a finger
+moving left goes to the next page. Use "scroll" for lists, "swipe" for pages, photos and
+stories.
 {"verb":"open_app","app":"com.instagram.android"}
 {"verb":"deep_link","url":"instagram://camera"}
 {"verb":"wait","ms":400}
