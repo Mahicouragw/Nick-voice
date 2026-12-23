@@ -938,3 +938,57 @@ test('nothing about keys, providers or files reaches a person', async () => {
   assert.equal(forUserError('permission denied by user'), 'permission denied by user');
   assert.match(forUserError('ENOENT: .data/keys.json'), /did not work|try again/i);
 });
+
+/**
+ * The same instruction, in the language it was said in.
+ *
+ * A person says "యూట్యూబ్ తెరిచి lofi ప్లే చెయ్" and used to be told "I'm not sure how
+ * to do that". The words are normalised, not translated: the verbs and app names
+ * become the English the matcher understands and the song name is left alone,
+ * because that is what gets searched for.
+ */
+test('Telugu, Hindi and mixed sentences reach the same recipes as English', async () => {
+  const { matchRecipe } = await import('../shared/agent/recipes.ts');
+  const { canonical, clauses, intents } = await import('../shared/agent/normalize.ts');
+  const ctx = { media: [] } as never;
+
+  assert.equal(canonical('యూట్యూబ్ తెరిచి lofi ప్లే చెయ్'), 'youtube open lofi play');
+  assert.deepEqual(clauses('youtube open lofi play'), ['open youtube', 'play lofi']);
+  assert.ok(intents('youtube kholo aur lofi bajao').includes('open youtube play lofi'));
+
+  const cases: [string, string][] = [
+    // Telugu
+    ['యూట్యూబ్ తెరిచి lofi ప్లే చెయ్', 'youtube.play'],
+    ['వాట్సాప్ ఓపెన్ చెయ్', 'open_app'],
+    ['ఫోటో తీసుకో', 'camera.selfie'],
+    ['స్క్రీన్ చూపించు', 'device.look'],
+    ['కిందకి స్క్రోల్ చెయ్', 'follow.scroll'],
+    ['back పో', 'follow.back'],
+    // Hindi
+    ['व्हाट्सएप खोलो', 'open_app'],
+    ['यूट्यूब खोलो और lofi बजाओ', 'youtube.play'],
+    ['नीचे स्क्रॉल करो', 'follow.scroll'],
+    // romanised / mixed
+    ['youtube kholo aur lofi bajao', 'youtube.play'],
+    ['open chey youtube', 'open_app'],
+    ['instagram teeruvu', 'open_app'],
+    ['call chey 98765 43210', 'phone.call'],
+  ];
+
+  for (const [said, expected] of cases) {
+    assert.equal(matchRecipe(said, ctx)?.recipeId, expected, `"${said}" should be ${expected}`);
+  }
+
+  // English is untouched
+  assert.equal(matchRecipe('play lofi on spotify', ctx)?.recipeId, 'spotify.search');
+  assert.equal(matchRecipe('play tic tac toe', ctx)?.recipeId, 'games.ticTacToe');
+});
+
+test('the kill switch is understood in all three languages', async () => {
+  const { isStopPhrase } = await import('../shared/agent/safety.ts');
+  for (const said of ['stop', 'ఆపు', 'ఆపండి', 'रुको', 'बंद करो', 'aapu', 'ruko', 'band karo']) {
+    assert.equal(isStopPhrase(said), true, `"${said}" must stop the run`);
+  }
+  assert.equal(isStopPhrase('do not stop'), false, 'a double negative is not a stop');
+  assert.equal(isStopPhrase('open youtube'), false);
+});

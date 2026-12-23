@@ -13,6 +13,7 @@
  */
 import type { Action, MediaFile, Screen, UiNode } from '../types.ts';
 import { resolveApp } from '../appmap.ts';
+import { intents } from './normalize.ts';
 import type { Plan } from './planner.ts';
 
 export interface RecipeContext {
@@ -245,7 +246,7 @@ export const RECIPES: Recipe[] = [
     id: 'camera.selfie',
     title: 'Take a photo',
     build: (text) => {
-      if (!/\b(selfie|take a (photo|picture)|snap|shoot a photo|capture)\b/i.test(text)) return null;
+      if (!/\b(selfie|take (a )?(photo|picture)|snap|shoot a photo|capture|photo take|camera)\b/i.test(text)) return null;
       return {
         say: 'Opening the camera and taking the shot.',
         source: 'recipe',
@@ -363,13 +364,55 @@ export const RECIPES: Recipe[] = [
     },
   },
   {
+    id: 'device.look',
+    title: 'Show me what is on screen',
+    build: (text) => {
+      if (
+        !/^(look|see|show( me)?( the)? screen|show me|what is on (my )?screen|screenshot|read the screen|screen)[.!]?$/i.test(
+          text.trim(),
+        )
+      )
+        return null;
+      return {
+        say: 'Looking at your screen.',
+        source: 'recipe',
+        recipeId: 'device.look',
+        steps: [{ verb: 'screenshot' }, { verb: 'look', note: 'describe what is on the screen' }],
+      };
+    },
+  },
+  {
+    id: 'device.recents',
+    title: 'Open the recent apps',
+    build: (text) => {
+      if (!/^(recent(s)?|app switcher|show (recent )?apps|open (recent )?apps)[.!]?$/i.test(text.trim())) return null;
+      return {
+        say: 'Here are your recent apps.',
+        source: 'recipe',
+        recipeId: 'device.recents',
+        steps: [{ verb: 'key', key: 'recents' }, { verb: 'look' }],
+      };
+    },
+  },
+  {
     id: 'open_app',
     title: 'Open an app',
     build: (text) => {
-      const m = text.match(/\b(?:open|launch|start)\s+(?:the\s+)?([a-z0-9 ]{2,20}?)\s*(?:app)?\.?$/i);
+      // the name is greedy: "open whatsapp" used to be parsed as "whats" + the
+      // word "app", which resolved to nothing — so the app named WhatsApp could
+      // never be opened by its own name
+      const m = text.match(/\b(?:open|launch|start|go to)\s+(?:the\s+)?([\p{L}\p{N} .'-]{2,28}?)\.?$/iu);
       if (!m) return null;
-      const app = resolveApp(m[1]);
+      const raw = m[1].trim();
+      const app = resolveApp(raw) ?? resolveApp(raw.replace(/\s+app$/i, ''));
       if (!app) return null;
+      // "open … play …" must not resolve to an app because it owns the word "play":
+      // the name in the sentence has to be one of the app's real names
+      const says = raw.toLowerCase();
+      const named = app.keys.some((k) => says.includes(k.toLowerCase()));
+      const generic = ['play', 'game', 'games', 'chat'];
+      const specific = app.keys.some((k) => says.includes(k.toLowerCase()) && !generic.includes(k.toLowerCase()));
+      if (!named || (!specific && !generic.some((g) => says === g))) return null;
       return {
         say: `Opening ${app.label}.`,
         source: 'recipe',
@@ -574,10 +617,27 @@ export const RECIPES: Recipe[] = [
 ];
 
 
+/**
+ * Match what was said, then what it means.
+ *
+ * An English sentence is tried exactly as it arrived first, so nothing about its
+ * behaviour changes. If no recipe claims it — and only then — the sentence is
+ * normalised from Telugu, Hindi or romanised mixed speech and tried again, which is
+ * how "యూట్యూబ్ తెరిచి lofi ప్లే చెయ్" becomes "open youtube play lofi" and lands on the
+ * same recipe as the English one.
+ */
 export function matchRecipe(text: string, ctx: RecipeContext): Plan | null {
   for (const r of RECIPES) {
     const plan = r.build(text, ctx);
     if (plan) return plan;
+  }
+
+  // then every reading of it: normalised words, and clause by clause
+  for (const reading of intents(text).slice(1)) {
+    for (const r of RECIPES) {
+      const plan = r.build(reading, ctx);
+      if (plan) return plan;
+    }
   }
   return null;
 }

@@ -74,6 +74,7 @@ const HELP = [
   '• "play lofi on spotify"',
   '• "take a selfie"',
   '• "scroll down" / "go back" / "tap Search"',
+  'In Telugu or Hindi too — "యూట్యూబ్ తెరిచి lofi ప్లే చెయ్", "व्हाट्सएप खोलो", "youtube kholo aur lofi bajao".',
 ].join('\n');
 
 export class OfflinePlanner implements Planner {
