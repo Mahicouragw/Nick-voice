@@ -24,6 +24,20 @@ object NickPrefs {
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString(KEY_URL, null)?.takeIf { it.isNotBlank() }
             ?: BuildConfig.DEFAULT_SERVER.takeIf { it.isNotBlank() }
 
+    /**
+     * Whether "Hey Nick" has to come first.
+     *
+     * On by default: a phone that acts on every sentence in the room is worse than
+     * one that needs a word to wake. Off is for when the person is alone and would
+     * rather just talk.
+     */
+    fun wakeRequired(ctx: Context): Boolean =
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("wake_required", true)
+
+    fun setWakeRequired(ctx: Context, value: Boolean) {
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("wake_required", value).apply()
+    }
+
     /** The owner token baked in at build time, if any — never typed by a user. */
     fun token(): String? = BuildConfig.DEFAULT_TOKEN.takeIf { it.isNotBlank() }
 

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { DEV } from '../clean.ts';
 
 /**
  * Settings. Keys live on the server (.env), never in this page — a model key in
@@ -207,10 +208,10 @@ export function SettingsPanel({
           <button className={tab === 'setup' ? 'tab on' : 'tab'} onClick={() => setTab('setup')}>
             Setup
           </button>
-          <button className={tab === 'model' ? 'tab on' : 'tab'} onClick={() => setTab('model')}>
+          <button hidden={!DEV} className={tab === 'model' ? 'tab on' : 'tab'} onClick={() => setTab('model')}>
             Model
           </button>
-          <button className={tab === 'skills' ? 'tab on' : 'tab'} onClick={() => setTab('skills')}>
+          <button hidden={!DEV} className={tab === 'skills' ? 'tab on' : 'tab'} onClick={() => setTab('skills')}>
             Skills & apps
           </button>
           <button className={tab === 'device' ? 'tab on' : 'tab'} onClick={() => setTab('device')}>
@@ -219,17 +220,23 @@ export function SettingsPanel({
           <button className={tab === 'safety' ? 'tab on' : 'tab'} onClick={() => setTab('safety')}>
             Safety
           </button>
-          <button className={tab === 'learning' ? 'tab on' : 'tab'} onClick={() => setTab('learning')}>
+          <button hidden={!DEV} className={tab === 'learning' ? 'tab on' : 'tab'} onClick={() => setTab('learning')}>
             Learning
           </button>
         </div>
 
         {tab === 'setup' && (
           <div className="settings-body">
-            <h3>Everything Nick needs, and where it comes from</h3>
+            <h3>Everything Nick needs</h3>
             <p className="muted small">
-              Nick runs with none of this — recipes work offline. Each row turns one more thing on, and you can
-              stop after any row. Full click-by-click version: <code>docs/VALUES.md</code>.
+              {DEV ? (
+                <>
+                  Nick runs with none of this — recipes work offline. Each row turns one more thing on. Full
+                  click-by-click version: <code>docs/VALUES.md</code>.
+                </>
+              ) : (
+                <>Two things, and most of the time you need neither: the server Nick talks to, and your phone.</>
+              )}
             </p>
             <div className="keys">
               <div className="key-row active">
