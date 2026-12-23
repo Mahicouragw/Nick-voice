@@ -730,7 +730,18 @@ export class SimDevice implements Device {
         }
         case 'swipe':
         case 'scroll': {
-          const dir = action.verb === 'scroll' ? action.direction : 'up';
+          // A finger that moves up reveals what is below, so the direction of the
+          // *content* is the opposite of the direction of the finger — the same rule
+          // the real phone applies, so a demo and a device behave alike.
+          const dir =
+            action.verb === 'scroll'
+              ? action.direction
+              : (() => {
+                  const dx = action.to.x - action.from.x;
+                  const dy = action.to.y - action.from.y;
+                  if (Math.abs(dy) >= Math.abs(dx)) return dy < 0 ? ('down' as const) : ('up' as const);
+                  return dx < 0 ? ('right' as const) : ('left' as const);
+                })();
           const amt = (action.verb === 'scroll' ? (action.amount ?? 300) : 300) / 300;
           this.s.scroll = Math.max(0, this.s.scroll + (dir === 'down' || dir === 'up' ? amt : 0));
           note = `scrolled ${dir}`;

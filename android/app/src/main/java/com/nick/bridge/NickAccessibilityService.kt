@@ -2,6 +2,10 @@ package com.nick.bridge
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.graphics.Point
+import android.graphics.PointF
+import android.os.Build
+import android.view.WindowManager
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Bundle
@@ -96,9 +100,11 @@ class NickAccessibilityService : AccessibilityService() {
             "swipe" -> {
                 val f = action.getJSONObject("from")
                 val t = action.getJSONObject("to")
-                swipe(f.getInt("x").toFloat(), f.getInt("y").toFloat(), t.getInt("x").toFloat(), t.getInt("y").toFloat()) to "swiped"
+                val (size, from, to) = points(f, t)
+                if (swipe(from.x, from.y, to.x, to.y)) true to "swiped on $size"
+                else false to "the screen did not move — this app may not accept a swipe here"
             }
-            "scroll" -> scroll(action.optString("direction", "down"))
+            "scroll" -> scroll(action.optString("direction", "down"), action.optInt("amount", 0))
             "open_app" -> openApp(action.getString("app"))
             "deep_link" -> deepLink(action.getString("url"))
             // A call is a commit action: the safety gate has already asked the
@@ -179,6 +185,46 @@ class NickAccessibilityService : AccessibilityService() {
         return swipe(r.exactCenterX(), r.exactCenterY(), r.exactCenterX(), r.exactCenterY(), 700)
     }
 
+    /**
+     * Real screen size, not a guess.
+     *
+     * The old scroll gesture used 540,1600 → 540,700: the coordinates of one 1080×2340
+     * phone. On a 720×1280 phone that stroke starts off-screen and the system cancels
+     * it, so taps worked and swipes silently did nothing — every time, on every phone
+     * that was not the one it was written on.
+     */
+    private fun screenSize(): Point {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bounds = getSystemService(WindowManager::class.java).currentWindowMetrics.bounds
+                Point(bounds.width(), bounds.height())
+            } else {
+                val m = resources.displayMetrics
+                Point(m.widthPixels, m.heightPixels)
+            }
+        } catch (e: Exception) {
+            val m = resources.displayMetrics
+            Point(m.widthPixels, m.heightPixels)
+        }
+    }
+
+    /** A point may arrive in pixels or as a 0..1 fraction of the screen — both work. */
+    private fun points(from: JSONObject, to: JSONObject): Triple<String, PointF, PointF> {
+        val size = screenSize()
+        fun one(obj: JSONObject): PointF {
+            val rawX = obj.optDouble("x", size.x / 2.0)
+            val rawY = obj.optDouble("y", size.y / 2.0)
+            val fx = if (rawX <= 1.0) rawX * size.x else rawX
+            val fy = if (rawY <= 1.0) rawY * size.y else rawY
+            return PointF(clampX(fx.toFloat(), size), clampY(fy.toFloat(), size))
+        }
+        return Triple("${size.x}x${size.y}", one(from), one(to))
+    }
+
+    /** A stroke that starts or ends outside the display is cancelled, not clamped. */
+    private fun clampX(v: Float, size: Point): Float = v.coerceIn(8f, size.x - 8f)
+    private fun clampY(v: Float, size: Point): Float = v.coerceIn(8f, size.y - 8f)
+
     private fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 260): Boolean {
         val path = Path().apply {
             moveTo(x1, y1)
@@ -200,15 +246,47 @@ class NickAccessibilityService : AccessibilityService() {
         return ok
     }
 
-    private fun scroll(direction: String): Pair<Boolean, String> {
-        val root = rootInActiveWindow
+    /**
+     * Scrolling, in four directions, on any screen.
+     *
+     * Order: the app's own scroll action (instant, no finger needed), then a real
+     * swipe computed from the display size. A failed gesture is reported as a failure —
+     * "swiped down" when nothing moved is worse than an honest no, because the agent
+     * then believes it has seen content it has never seen.
+     */
+    private fun scroll(direction: String, amount: Int): Pair<Boolean, String> {
         val forward = direction != "up" && direction != "left"
-        val done = root?.performAction(
-            if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD,
-        ) ?: false
-        if (done) return true to "scrolled $direction"
-        val (x1, y1, x2, y2) = if (forward) listOf(540f, 1600f, 540f, 700f) else listOf(540f, 800f, 540f, 1700f)
-        return swipe(x1, y1, x2, y2, 300) to "swiped $direction"
+        findScrollable(rootInActiveWindow, 0)?.let { node ->
+            val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            if (node.performAction(action)) return true to "scrolled $direction"
+        }
+
+        val size = screenSize()
+        val vertical = direction == "up" || direction == "down"
+        val span = if (vertical) size.y else size.x
+        val distance = (if (amount > 0) amount.toFloat() else span * 0.62f).coerceIn(span * 0.15f, span * 0.85f)
+
+        val (x1, y1, x2, y2) = when (direction) {
+            // a finger moves up to reveal what is below
+            "down" -> listOf(size.x / 2f, size.y * 0.74f, size.x / 2f, size.y * 0.74f - distance)
+            "up" -> listOf(size.x / 2f, size.y * 0.26f, size.x / 2f, size.y * 0.26f + distance)
+            "left" -> listOf(size.x * 0.82f, size.y / 2f, size.x * 0.82f - distance, size.y / 2f)
+            else -> listOf(size.x * 0.18f, size.y / 2f, size.x * 0.18f + distance, size.y / 2f)
+        }
+        val ok = swipe(
+            clampX(x1, size), clampY(y1, size),
+            clampX(x2, size), clampY(y2, size),
+            300,
+        )
+        return if (ok) true to "scrolled $direction" else false to "nothing scrolled — there is nothing list-like here to move"
+    }
+
+    /** The first node that can scroll, wherever it sits in the tree. */
+    private fun findScrollable(n: AccessibilityNodeInfo?, depth: Int): AccessibilityNodeInfo? {
+        if (n == null || depth > 24) return null
+        if (n.isScrollable) return n
+        for (i in 0 until n.childCount) findScrollable(n.getChild(i), depth + 1)?.let { return it }
+        return null
     }
 
     private fun setText(node: AccessibilityNodeInfo, text: String): Boolean {

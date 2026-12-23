@@ -1055,3 +1055,43 @@ test('a model that fails never puts its error in the answer', async () => {
   // and it still does something useful rather than giving up
   assert.ok(plan.steps.length > 0, 'the working recipe was thrown away with the failed model');
 });
+
+/**
+ * Swiping never worked, and the reason was one hard-coded phone.
+ *
+ * The fallback gesture was 540,1600 → 540,700 — the coordinates of a 1080×2340 screen.
+ * On anything smaller the stroke started outside the display, and Android *cancels* a
+ * stroke it cannot place, so taps worked and swipes silently did nothing. These tests
+ * hold the layer above it: a swipe must be asked for in fractions of the screen, and
+ * the words people use — including Telugu and Hindi — must produce one.
+ */
+test('swipe and page gestures are expressed as fractions of the screen', async () => {
+  const { matchRecipe } = await import('../shared/agent/recipes.ts');
+  const swipeOf = (text: string) => {
+    const plan = matchRecipe(text, { media: [] });
+    const step = plan?.steps.find((s) => s.verb === 'swipe' || s.verb === 'scroll');
+    return step;
+  };
+
+  for (const text of ['swipe left', 'swipe right', 'swipe up', 'swipe down']) {
+    const step = swipeOf(text);
+    assert.ok(step, `"${text}" produced no gesture`);
+    assert.equal(step.verb, 'swipe', `"${text}" should be a swipe, not a ${step.verb}`);
+    if (step.verb === 'swipe') {
+      for (const point of [step.from, step.to]) {
+        assert.ok(point.x >= 0 && point.x <= 1 && point.y >= 0 && point.y <= 1, `"${text}" used pixels: ${JSON.stringify(point)}`);
+      }
+    }
+  }
+
+  // the next page in a gallery or a story is a swipe left, in both directions of travel
+  const next = swipeOf('next photo');
+  assert.ok(next && next.verb === 'swipe' && next.to.x < next.from.x, 'next photo should swipe left');
+  const prev = swipeOf('previous page');
+  assert.ok(prev && prev.verb === 'swipe' && prev.to.x > prev.from.x, 'previous page should swipe right');
+
+  // and the same instruction in the languages this app is actually used in
+  for (const text of ['స్వైప్ లెఫ్ట్', 'स्वाइप बाएं', 'స్క్రోల్ కిందకి', 'स्क्रॉल नीचे']) {
+    assert.ok(swipeOf(text), `"${text}" produced no gesture`);
+  }
+});
