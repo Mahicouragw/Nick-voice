@@ -226,7 +226,7 @@ export class LlmError extends Error {}
  * life of the process. The person does not need to know a model name; if the
  * key has nothing usable we say exactly that, with the list.
  */
-const workingModel = new Map<string, string>();
+export const workingModel = new Map<string, string>();
 
 /**
  * Remembered across restarts, because a server that re-learns the model on every

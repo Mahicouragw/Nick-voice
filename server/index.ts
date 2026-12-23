@@ -25,10 +25,12 @@ import {
   allProviders,
   availableModels,
   chatAny,
+  chatWith,
   describeAny,
   detectProvider,
   modelFor,
   useModel,
+  workingModel,
   workingProviderId,
 } from './llm.ts';
 import { PROVIDERS, clearKey, loadKeys, mask, mergeEnv, saveKey, testKey } from './keys.ts';
@@ -312,6 +314,55 @@ app.get('/api/bootstrap', (req, res) => {
  * which commit it was built from — three facts that decide that question. No key
  * values, ever: only which slots are filled.
  */
+/**
+ * Which key actually answers.
+ *
+ * `model: online` only says a key exists. This says each one works, in milliseconds,
+ * on which model, or exactly why not — because "I pasted four keys and it still says
+ * no" has a different answer for every one of them: a key that was truncated when it
+ * was pasted, a key for a different service, an exhausted free quota, a model that
+ * this key does not offer.
+ *
+ * Four tiny calls, cached, and at most one run in flight: nothing here can be used to
+ * spend somebody's quota by asking repeatedly.
+ */
+let checkCache: { at: number; body: unknown } | null = null;
+let checkBusy = false;
+
+app.get('/api/model/check', async (_req, res) => {
+  const now = Date.now();
+  if (checkCache && now - checkCache.at < 300_000) return res.json(checkCache.body);
+  if (checkBusy) return res.json({ busy: true, note: 'already checking — ask again in a few seconds' });
+
+  const providers = configuredProviders();
+  if (!providers.length) return res.json({ configured: false, results: [], note: 'no key reached this server' });
+
+  checkBusy = true;
+  try {
+    const results = await Promise.all(
+      providers.map(async (cfg) => {
+        const started = Date.now();
+        try {
+          const text = await chatWith(cfg, [{ role: 'user', content: 'Reply with the single word: ok' }], {
+            maxTokens: 5,
+            temperature: 0,
+            timeoutMs: 15_000,
+          });
+          return { id: cfg.id, label: cfg.label, status: 'ok' as const, ms: Date.now() - started, model: workingModel.get(cfg.id) ?? modelFor(cfg), said: text.slice(0, 20) };
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          return { id: cfg.id, label: cfg.label, status: classifyModelError(message), ms: Date.now() - started, note: forUserError(message) };
+        }
+      }),
+    );
+    const body = { configured: true, at: new Date().toISOString(), working: results.filter((r) => r.status === 'ok').map((r) => r.id), results };
+    checkCache = { at: now, body };
+    res.json(body);
+  } finally {
+    checkBusy = false;
+  }
+});
+
 app.get('/api/health', (_req, res) =>
   res.json({
     ok: true,
