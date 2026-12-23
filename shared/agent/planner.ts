@@ -100,6 +100,22 @@ export class OfflinePlanner implements Planner {
       };
     }
 
+    // "open <anything>" is a request this phone can honour even when the app is not
+    // in the map yet: the Play Store knows the rest, and one tap installs it
+    const anyApp = text.match(/\b(?:open|launch|start|go to)\s+(?:the\s+)?([\p{L}\p{N} .'-]{2,28}?)(?:\s+app)?\.?$/iu);
+    if (anyApp && !resolveApp(anyApp[1])) {
+      const name = anyApp[1].trim();
+      return {
+        say: `Sure — looking for “${name}”.`,
+        source: 'heuristic',
+        steps: [
+          { verb: 'deep_link', url: `market://search?q=${encodeURIComponent(name)}` },
+          { verb: 'wait', ms: 600 },
+          { verb: 'look', note: `find ${name} in the results` },
+        ],
+      };
+    }
+
     const openMatch = text.match(/\b(?:open|launch|start|go to)\s+(?:the\s+)?([a-z0-9 .-]{2,24}?)(?:\s+app)?$/i);
     if (openMatch) {
       const app = resolveApp(openMatch[1]);
@@ -129,6 +145,26 @@ export class OfflinePlanner implements Planner {
           { verb: 'tool', name: 'browse', args: { url: `https://duckduckgo.com/html/?q=${encodeURIComponent(q)}` } },
           { verb: 'open_app', app: 'com.android.chrome' },
           { verb: 'deep_link', url: `https://duckduckgo.com/html/?q=${encodeURIComponent(q)}` },
+        ],
+      };
+    }
+
+    // anything phrased as a question — in English, Telugu or Hindi — is a request
+    // for information, and a browser can answer far more of those than a recipe can
+    const looksLikeQuestion =
+      /\?/.test(text) ||
+      /\b(what|why|how|who|when|where|which|tell me about|explain)\b/i.test(text) ||
+      /(ఏమిటి|ఎందుకు|ఎలా|ఎవరు|ఎప్పుడు|ఎక్కడ|చెప్పు)/.test(text) ||
+      /(क्या|क्यों|कैसे|कौन|कब|कहाँ|बताओ)/.test(text);
+    if (looksLikeQuestion) {
+      const q = text.replace(/^(please\s+)?(search|look up|google|tell me about)\s+/i, '').replace(/[?.]+$/, '');
+      return {
+        say: 'Looking that up.',
+        source: 'heuristic',
+        steps: [
+          { verb: 'deep_link', url: `https://www.google.com/search?q=${encodeURIComponent(q)}` },
+          { verb: 'wait', ms: 800 },
+          { verb: 'look', note: 'read the answer off the page' },
         ],
       };
     }

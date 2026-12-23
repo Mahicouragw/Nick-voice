@@ -60,6 +60,25 @@ const configuredProviders = () => allProviders(providerEnv());
  */
 let liveSession: string | null = null;
 
+/** when this process started — a deploy that "did not work" is often an old boot */
+const bootedAt = new Date().toISOString();
+
+/**
+ * Why the last model call failed, as a category rather than a sentence.
+ *
+ * "online" only means a key exists. A key that is rejected, out of quota, or pointed
+ * at a retired model is present and useless, and that is exactly the state a person
+ * cannot see — so it is recorded here and shown on the diagnostics screen.
+ */
+let lastModelError: 'auth' | 'quota' | 'model' | null = null;
+
+function classifyModelError(message: string): 'auth' | 'quota' | 'model' {
+  const m = message.toLowerCase();
+  if (m.includes('401') || m.includes('403') || m.includes('unauthorized') || m.includes('invalid api key') || m.includes('api key not valid')) return 'auth';
+  if (m.includes('429') || m.includes('quota') || m.includes('rate limit')) return 'quota';
+  return 'model';
+}
+
 const bridge = await bridgeToken();
 // an empty token means the bridge is open, which is the default on purpose
 const hub = createBridgeHub(bridge.token || undefined, { activeSession: () => liveSession });
@@ -286,7 +305,24 @@ app.get('/api/bootstrap', (req, res) => {
   res.json(bootstrap(sessionFor(req, res)));
 });
 
-app.get('/api/health', (_req, res) => res.json({ ok: true, uptime: process.uptime() }));
+/**
+ * Health is also the answer to "I pasted the key and it still says no key".
+ *
+ * It says whether a model is configured, which providers the server can see, and
+ * which commit it was built from — three facts that decide that question. No key
+ * values, ever: only which slots are filled.
+ */
+app.get('/api/health', (_req, res) =>
+  res.json({
+    ok: true,
+    uptime: Math.round(process.uptime()),
+    model: currentProvider() ? 'online' : 'basic',
+    modelError: lastModelError,
+    providers: allProviders(providerEnv()).map((p) => p.id),
+    commit: (process.env.RENDER_GIT_COMMIT || process.env.GIT_COMMIT || process.env.SOURCE_VERSION || '').slice(0, 7) || null,
+    startedAt: bootedAt,
+  }),
+);
 
 app.get('/api/screen', (req, res) => {
   const s = sessionFor(req, res);
@@ -436,7 +472,16 @@ app.post('/api/run', async (req, res) => {
   }
   const model = providers.length
     ? new LlmPlanner(
-        (messages, opts) => chatAny(providers, messages, opts).then((r) => r.text),
+        (messages, opts) =>
+          chatAny(providers, messages, opts)
+            .then((r) => {
+              lastModelError = null;
+              return r.text;
+            })
+            .catch((err: unknown) => {
+              lastModelError = classifyModelError(err instanceof Error ? err.message : String(err));
+              throw err;
+            }),
         // the label advances when a fallback answers, so the trace shows who did
         providers.map((p) => p.id).join(' → '),
       )

@@ -992,3 +992,37 @@ test('the kill switch is understood in all three languages', async () => {
   assert.equal(isStopPhrase('do not stop'), false, 'a double negative is not a stop');
   assert.equal(isStopPhrase('open youtube'), false);
 });
+
+/**
+ * "I pasted the key in Render and it still says there is no key."
+ *
+ * That sentence is almost never a lie. Render does not suggest names, so a value
+ * arrives as GROQ_KEY, GOOGLE_AI_KEY, or inside quotes with a trailing newline — and
+ * a server that reads exactly one name reports nothing. The value is unambiguous to
+ * a human and to a prefix, so it should be unambiguous here too.
+ */
+test('a key is found under the names people actually type, and by its shape', async () => {
+  const { allProviders } = await import('../server/llm.ts');
+  const ids = (env: Record<string, string | undefined>) => allProviders(env).map((p) => p.id);
+
+  // the name nobody predicted
+  assert.deepEqual(ids({ GROQ_KEY: 'gsk_' + 'a'.repeat(40) }), ['groq']);
+  assert.deepEqual(ids({ GOOGLE_AI_KEY: 'AIza' + 'b'.repeat(35) }), ['gemini']);
+  assert.deepEqual(ids({ OPEN_ROUTER_API_KEY: 'sk-or-v1-' + 'c'.repeat(30) }), ['openrouter']);
+
+  // pasted with quotes, spaces or the word Bearer in front
+  assert.deepEqual(ids({ GROQ_API_KEY: '  "gsk_' + 'd'.repeat(40) + '"  ' }), ['groq']);
+  assert.deepEqual(ids({ GEMINI_API_KEY: 'Bearer AIza' + 'e'.repeat(35) }), ['gemini']);
+
+  // the wrong box entirely: still recognisable, still usable
+  assert.deepEqual(ids({ GEMINI_API_KEY: 'gsk_' + 'f'.repeat(40) }), ['groq']);
+  assert.deepEqual(ids({ SOME_OTHER_TOKEN: 'sk-or-v1-' + 'g'.repeat(30) }), ['openrouter']);
+
+  // Ollama's URL, whatever it is called, never gets a doubled /v1
+  const ollama = allProviders({ OLLAMA_HOST: 'https://box.example:11434/v1/' })[0];
+  assert.equal(ollama.baseUrl, 'https://box.example:11434/v1');
+
+  // and a server with nothing still says so instead of pretending
+  assert.deepEqual(ids({}), []);
+  assert.deepEqual(ids({ NICK_DISABLE_MODEL: '1', GROQ_API_KEY: 'gsk_x' }), []);
+});

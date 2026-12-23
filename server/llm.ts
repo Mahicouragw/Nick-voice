@@ -36,6 +36,44 @@ type Msg = { role: 'system' | 'user' | 'assistant'; content: any };
 const trim = (u: string) => u.replace(/\/+$/, '');
 
 /**
+ * Find a value under any of the names a person might have used.
+ *
+ * Render's environment box does not suggest names, so people type GROQ_KEY,
+ * GROQ_API_TOKEN, GOOGLE_AI_KEY — all perfectly reasonable, all invisible to a
+ * server that only reads GROQ_API_KEY. The value is then "pasted in Render" and the
+ * app still says there is no key, which is a bug in this file, not in their evening.
+ */
+function pick(env: Record<string, string | undefined>, names: string[]): string | undefined {
+  for (const name of names) {
+    const raw = env[name];
+    if (!raw) continue;
+    // a value may arrive quoted, padded, or with the word "Bearer" in front
+    const clean = raw.trim().replace(/^["'`]|["'`]$/g, '').replace(/^Bearer\s+/i, '').trim();
+    if (clean) return clean;
+  }
+  return undefined;
+}
+
+/**
+ * A key that arrived under the wrong name.
+ *
+ * The prefixes are unambiguous — gsk_ is Groq, sk-or- is OpenRouter, AIza is Google
+ * — so a key pasted into the wrong box is still a key this server can use. This is
+ * the difference between "I pasted everything and it still says no keys" and a
+ * working assistant.
+ */
+const SHAPES: [RegExp, string][] = [
+  [/^gsk_[A-Za-z0-9]{20,}/, 'groq'],
+  [/^sk-or-v1-[A-Za-z0-9]{20,}/, 'openrouter'],
+  [/^AIza[A-Za-z0-9_-]{30,}/, 'gemini'],
+];
+
+function shapeOf(value: string): string | null {
+  for (const [pattern, id] of SHAPES) if (pattern.test(value)) return id;
+  return null;
+}
+
+/**
  * Every provider this deployment has a key for, in the order it should be tried.
  *
  * This used to stop at the first one, which meant a single stale Gemini key hid a
@@ -46,24 +84,29 @@ const trim = (u: string) => u.replace(/\/+$/, '');
 export function allProviders(env: Record<string, string | undefined> = process.env): ProviderConfig[] {
   if (env.NICK_DISABLE_MODEL === '1') return [];
   const list: ProviderConfig[] = [];
-  if (env.GEMINI_API_KEY || env.GOOGLE_API_KEY) {
+  const gemini = pick(env, ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_AI_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY', 'GEMINI_KEY', 'GOOGLE_GEMINI_API_KEY']);
+  const groq = pick(env, ['GROQ_API_KEY', 'GROQ_KEY', 'GROQ_API_TOKEN', 'GROQ_TOKEN', 'GROQ_APIKEY', 'GROQ_SECRET_KEY']);
+  const openrouter = pick(env, ['OPENROUTER_API_KEY', 'OPENROUTER_KEY', 'OPEN_ROUTER_API_KEY', 'OPENROUTER_API_TOKEN', 'OPENROUTER_TOKEN']);
+  const ollamaBase = pick(env, ['OLLAMA_BASE_URL', 'OLLAMA_HOST', 'OLLAMA_URL', 'OLLAMA_SERVER']);
+
+  if (gemini) {
     list.push({
       id: 'gemini',
       label: 'Google Gemini (free tier)',
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-      apiKey: (env.GEMINI_API_KEY || env.GOOGLE_API_KEY)!,
+      apiKey: gemini,
       model: env.GEMINI_MODEL || 'gemini-2.5-flash',
       vision: true,
       signup: 'https://aistudio.google.com/apikey',
       free: 'generous daily free quota',
     });
   }
-  if (env.GROQ_API_KEY) {
+  if (groq) {
     list.push({
       id: 'groq',
       label: 'Groq (free tier)',
       baseUrl: 'https://api.groq.com/openai/v1',
-      apiKey: env.GROQ_API_KEY,
+      apiKey: groq,
       model: env.GROQ_MODEL || 'llama-3.3-70b-versatile',
       vision: true,
       // Llama 4 Scout and Maverick see; the 3.2 vision previews still answer on
@@ -83,12 +126,12 @@ export function allProviders(env: Record<string, string | undefined> = process.e
       free: 'free requests per day, very low latency, and Llama 4 sees',
     });
   }
-  if (env.OPENROUTER_API_KEY) {
+  if (openrouter) {
     list.push({
       id: 'openrouter',
       label: 'OpenRouter (free models)',
       baseUrl: 'https://openrouter.ai/api/v1',
-      apiKey: env.OPENROUTER_API_KEY,
+      apiKey: openrouter,
       model: env.OPENROUTER_MODEL || 'meta-llama/llama-3.3-70b-instruct:free',
       vision: true,
       visionModel: (env.OPENROUTER_VISION_MODEL || '')
@@ -104,11 +147,11 @@ export function allProviders(env: Record<string, string | undefined> = process.e
       free: 'models with :free suffix cost nothing, several of them see',
     });
   }
-  if (env.OLLAMA_BASE_URL) {
+  if (ollamaBase) {
     list.push({
       id: 'ollama',
       label: 'Ollama (on your machine)',
-      baseUrl: `${trim(env.OLLAMA_BASE_URL)}/v1`,
+      baseUrl: `${trim(ollamaBase.replace(/\/v1\/?$/, ''))}/v1`,
       apiKey: env.OLLAMA_API_KEY || 'ollama',
       model: env.OLLAMA_MODEL || 'qwen2.5:7b',
       // only if this machine pulled a model with eyes; the name comes from env
@@ -118,19 +161,43 @@ export function allProviders(env: Record<string, string | undefined> = process.e
       free: 'runs offline, nothing leaves the machine',
     });
   }
-  if (env.OPENAI_BASE_URL && env.OPENAI_API_KEY) {
+  const customBase = pick(env, ['OPENAI_BASE_URL', 'CUSTOM_BASE_URL', 'LLM_BASE_URL', 'API_BASE_URL']);
+  const customKey = pick(env, ['OPENAI_API_KEY', 'CUSTOM_API_KEY', 'LLM_API_KEY']);
+  if (customBase && customKey) {
     list.push({
       id: 'custom',
       label: 'Custom OpenAI-compatible endpoint',
-      baseUrl: trim(env.OPENAI_BASE_URL),
-      apiKey: env.OPENAI_API_KEY,
+      baseUrl: trim(customBase),
+      apiKey: customKey,
       model: env.OPENAI_MODEL || 'gpt-4o-mini',
       vision: true,
       signup: '',
       free: 'depends on the endpoint',
     });
   }
-  return list;
+  // Last resort: a key pasted under a name nobody predicted. The prefixes are
+  // unambiguous, so it is still used rather than reported as missing.
+  const have = new Set(list.map((p) => p.id));
+  for (const [name, raw] of Object.entries(env)) {
+    if (!raw || !/(KEY|TOKEN|SECRET|API)/i.test(name)) continue;
+    const id = shapeOf(String(raw).trim().replace(/^["'`]|["'`]$/g, ''));
+    if (!id || have.has(id)) continue;
+    const template = allProviders({ ...env, [id === 'gemini' ? 'GEMINI_API_KEY' : id === 'groq' ? 'GROQ_API_KEY' : 'OPENROUTER_API_KEY']: String(raw).trim() })
+      .find((p) => p.id === id);
+    if (template) {
+      list.push(template);
+      have.add(id);
+    }
+  }
+
+  // A key under the wrong name is used under the *right* one: gsk_ in the Gemini
+  // box is a Groq key, and trying it against Google would only produce a 400.
+  const consistent = list.filter((p) => {
+    const shape = shapeOf(p.apiKey);
+    return !shape || shape === p.id;
+  });
+
+  return consistent;
 }
 
 /** The first configured provider. Kept for callers that only want one. */

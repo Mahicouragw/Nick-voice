@@ -206,6 +206,9 @@ class MainActivity : AppCompatActivity() {
                 lines.appendLine("health: " + AgentHttp.probe(base + "/api/health"))
                 lines.appendLine("bridge: " + AgentHttp.probe(base + "/api/bridge/token"))
                 lines.appendLine("state: " + NickLink.current())
+                // the line that ends the argument about keys: the server says whether
+                // it sees one, and the deploy says how old it is
+                lines.appendLine("model: " + modelLine(base))
                 runOnUiThread { whyLine.text = lines.toString().trim() }
             }.start()
         }
