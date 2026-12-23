@@ -1049,7 +1049,7 @@ test('a model that fails never puts its error in the answer', async () => {
   };
 
   const planner = new HybridPlanner(new OfflinePlanner(), broken as never);
-  const plan = await planner.plan({ goal: 'open youtube', device: {} as never });
+  const plan = await planner.plan({ goal: 'open youtube', screen: null } as never);
 
   assert.ok(!/api key|400|gemini|failed/i.test(plan.say), `the answer leaked plumbing: ${plan.say}`);
   // and it still does something useful rather than giving up
