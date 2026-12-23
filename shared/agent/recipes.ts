@@ -178,9 +178,12 @@ export const RECIPES: Recipe[] = [
     id: 'games.ticTacToe',
     title: 'Play Tic Tac Toe',
     build: (text) => {
-      if (!/\b(game|tic.?tac.?toe|play)\b/i.test(text)) return null;
-      if (!/\b(play|game)\b/i.test(text)) return null;
-      if (/\b(video|youtube)\b/i.test(text)) return null;
+      // "play" alone is not a game. Every other app uses that word — a music
+      // player, a video, a playlist — and claiming it turned "play lofi on
+      // Spotify" into a game of tic-tac-toe. The game has to be named.
+      if (!/\b(tic.?tac.?toe|noughts and crosses|checkers|chess|the game|a game|games app)\b/i.test(text))
+        return null;
+      if (/\b(video|youtube|spotify|song|music|playlist|episode)\b/i.test(text)) return null;
       return {
         say: 'Opening Games. I play centre first, then block — the bot draws a lot.',
         source: 'recipe',
@@ -274,6 +277,88 @@ export const RECIPES: Recipe[] = [
           { verb: 'open_app', app: 'com.android.chrome' },
           { verb: 'deep_link', url: target },
         ],
+      };
+    },
+  },
+  {
+    id: 'phone.call',
+    title: 'Dial a number',
+    build: (text) => {
+      // a number can be dialled offline, in one step, with no model at all.
+      // A *name* needs contacts, which is a permissions conversation — so this
+      // recipe stays honest and leaves names to the planner.
+      const m = text.match(/\b(?:call|dial|phone)\s+(?:the\s+)?(?:number\s+)?(\+?[\d][\d\s-]{4,17}[\d])\s*$/i);
+      if (!m) return null;
+      const digits = m[1].replace(/[\s-]/g, '');
+      return {
+        say: `Dialling ${digits}.`,
+        source: 'recipe',
+        recipeId: 'phone.call',
+        steps: [{ verb: 'call', number: digits }],
+      };
+    },
+  },
+  {
+    id: 'whatsapp.message',
+    title: 'Message someone on WhatsApp',
+    build: (text) => {
+      // "whatsapp 9876543210 saying I am late" / "message 9876543210 on whatsapp ..."
+      const m = text.match(
+        /\b(?:whatsapp|wa)\s+(?:message\s+)?(?:to\s+)?(\+?[\d][\d\s-]{6,15}[\d])\s*(?:saying|that|with|:)?\s*(.*)$/i,
+      ) ?? text.match(
+        /\b(?:message|msg|text)\s+(\+?[\d][\d\s-]{6,15}[\d])\s+(?:on\s+whatsapp|in\s+whatsapp)\s*(?:saying|that|:)?\s*(.*)$/i,
+      );
+      if (!m) return null;
+      const digits = m[1].replace(/[\s-]/g, '');
+      const body = (m[2] ?? '').trim();
+      const url =
+        'https://wa.me/' + digits.replace(/^\+/, '') + (body ? '?text=' + encodeURIComponent(body) : '');
+      return {
+        say: body ? `Opening the chat with the message typed — you press send.` : `Opening the chat with ${digits}.`,
+        source: 'recipe',
+        recipeId: 'whatsapp.message',
+        steps: [{ verb: 'deep_link', url }, { verb: 'wait', ms: 400 }, { verb: 'look', note: 'chat is open' }],
+      };
+    },
+  },
+  {
+    id: 'gmail.draft',
+    title: 'Draft a mail',
+    build: (text) => {
+      const m = text.match(/\b(?:draft|compose|write)\s+(?:a\s+)?(?:new\s+)?(?:mail|email|gmail)\b(.*)$/i);
+      if (!m) return null;
+      const rest = m[1];
+      const to = rest.match(/\b(?:to|for)\s+([\w.+-]+@[\w-]+\.[\w.]+)/i)?.[1] ?? '';
+      // "about dinner saying see you at 8" is a subject and a body, not one long
+      // subject: stop the subject where the body starts
+      const subject =
+        rest.match(/\b(?:about|subject|regarding)\s+["“']?(.+?)(?=\s+(?:saying|body|with text)\b|$)/i)?.[1]?.trim() ??
+        '';
+      const body = rest.match(/\b(?:saying|body|with text)\s+["“']?(.+)$/i)?.[1]?.trim() ?? '';
+      const q: string[] = [];
+      if (subject) q.push('subject=' + encodeURIComponent(subject));
+      if (body) q.push('body=' + encodeURIComponent(body));
+      const url = 'mailto:' + to + (q.length ? '?' + q.join('&') : '');
+      return {
+        say: 'Opening a draft in Gmail — it is not sent until you send it.',
+        source: 'recipe',
+        recipeId: 'gmail.draft',
+        steps: [{ verb: 'deep_link', url }, { verb: 'wait', ms: 500 }, { verb: 'look', note: 'the draft is on screen' }],
+      };
+    },
+  },
+  {
+    id: 'spotify.search',
+    title: 'Search Spotify',
+    build: (text) => {
+      const m = text.match(/\b(?:play|search)\s+(.+?)\s+(?:on|in)\s+spotify\b/i);
+      if (!m) return null;
+      const q = m[1].trim();
+      return {
+        say: `Searching Spotify for “${q}”.`,
+        source: 'recipe',
+        recipeId: 'spotify.search',
+        steps: [{ verb: 'deep_link', url: `spotify:search:${encodeURIComponent(q)}` }, { verb: 'wait', ms: 400 }],
       };
     },
   },

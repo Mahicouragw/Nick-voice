@@ -91,6 +91,11 @@ export type Action =
   | { verb: 'key'; key: 'back' | 'home' | 'recents' | 'enter' | 'tab' }
   | { verb: 'open_app'; app: string }
   | { verb: 'deep_link'; url: string }
+  /**
+   * Dial a number. `tel:` in the dialer when the phone has no call permission —
+   * the green button stays a human decision either way.
+   */
+  | { verb: 'call'; number: string }
   | { verb: 'select'; target: Target }
   | { verb: 'wait'; ms: number; reason?: string }
   | { verb: 'screenshot' }

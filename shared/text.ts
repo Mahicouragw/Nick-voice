@@ -60,6 +60,8 @@ export function describeAction(a: Action): string {
       return `open ${a.app}`;
     case 'deep_link':
       return `deep link ${a.url}`;
+    case 'call':
+      return `dial ${a.number}`;
     case 'select':
       return `select ${describeTarget(a.target)}`;
     case 'wait':

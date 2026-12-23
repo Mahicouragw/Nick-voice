@@ -101,6 +101,10 @@ class NickAccessibilityService : AccessibilityService() {
             "scroll" -> scroll(action.optString("direction", "down"))
             "open_app" -> openApp(action.getString("app"))
             "deep_link" -> deepLink(action.getString("url"))
+            // A call is a commit action: the safety gate has already asked the
+            // person. ACTION_CALL with permission, ACTION_DIAL without — either
+            // way the number is on the screen and nothing is guessed.
+            "call" -> dial(action.optString("number", action.optString("text", "")))
             "wait" -> {
                 Thread.sleep(action.optLong("ms", 300).coerceIn(0, 3000))
                 true to "waited"
@@ -219,10 +223,59 @@ class NickAccessibilityService : AccessibilityService() {
 
     private fun openApp(pkg: String): Pair<Boolean, String> {
         val intent = packageManager.getLaunchIntentForPackage(pkg)
-            ?: return false to "$pkg is not installed"
+        if (intent == null) {
+            // "com.spotify.music is not installed" is true and useless. The Play
+            // Store page is one tap from here, and the model learns what to do.
+            val store = android.content.Intent(
+                android.content.Intent.ACTION_VIEW,
+                android.net.Uri.parse("market://details?id=$pkg"),
+            )
+            store.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            return try {
+                startActivity(store)
+                false to "$pkg is not installed — its Play Store page is open"
+            } catch (e: Exception) {
+                false to "$pkg is not installed"
+            }
+        }
         intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
         startActivity(intent)
         return true to "opened $pkg"
+    }
+
+    /**
+     * Put a number in front of the person, and place the call only if Android has
+     * already granted CALL_PHONE — asking for that permission mid-sentence is the
+     * kind of interruption that makes an assistant feel like a form.
+     */
+    private fun dial(number: String): Pair<Boolean, String> {
+        val digits = number.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+        if (digits.length < 3) return false to "no phone number in \"$number\""
+        val uri = android.net.Uri.parse("tel:" + android.net.Uri.encode(digits))
+        val canCall = checkSelfPermission(android.Manifest.permission.CALL_PHONE) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (canCall) {
+            val intent = android.content.Intent(android.content.Intent.ACTION_CALL, uri)
+            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            return try {
+                startActivity(intent)
+                true to "calling $digits"
+            } catch (e: Exception) {
+                tryDial(uri, digits)
+            }
+        }
+        return tryDial(uri, digits)
+    }
+
+    private fun tryDial(uri: android.net.Uri, digits: String): Pair<Boolean, String> {
+        val intent = android.content.Intent(android.content.Intent.ACTION_DIAL, uri)
+        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            startActivity(intent)
+            true to "dialler open with $digits — the green button is a tap away"
+        } catch (e: Exception) {
+            false to "no dialler on this phone"
+        }
     }
 
     private fun deepLink(url: String): Pair<Boolean, String> {

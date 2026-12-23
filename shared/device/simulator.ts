@@ -785,6 +785,12 @@ export class SimDevice implements Device {
           note = `waited ${ms}ms`;
           break;
         }
+        case 'call': {
+          // a simulator has no radio; the phone answers this one for real
+          note = `would dial ${action.number} on a phone`;
+          ok = false;
+          break;
+        }
         case 'camera': {
           // the simulator has no lens; a phone answers this with a real frame
           note = 'no camera on the simulator — this one answers on a phone';
@@ -1201,6 +1207,7 @@ export const VERB_LIST: Verb[] = [
   'key',
   'open_app',
   'deep_link',
+  'call',
   'select',
   'wait',
   'screenshot',
