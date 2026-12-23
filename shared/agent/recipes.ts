@@ -326,10 +326,14 @@ export const RECIPES: Recipe[] = [
     id: 'gmail.draft',
     title: 'Draft a mail',
     build: (text) => {
-      const m = text.match(/\b(?:draft|compose|write)\s+(?:a\s+)?(?:new\s+)?(?:mail|email|gmail)\b(.*)$/i);
+      const m =
+        text.match(/\b(?:draft|compose|write|send)\s+(?:an?\s+)?(?:new\s+)?(?:mail|email|gmail)\b(.*)$/i) ??
+        text.match(/\bemail\s+(?:to\s+)?([\w.+-]+@[\w-]+\.[\w.]+)(.*)$/i);
       if (!m) return null;
-      const rest = m[1];
-      const to = rest.match(/\b(?:to|for)\s+([\w.+-]+@[\w-]+\.[\w.]+)/i)?.[1] ?? '';
+      // "write a mail to a@b.com about dinner" and "email a@b.com about dinner" are the
+      // same request, and the address can be anywhere in the rest of the sentence
+      const rest = m[1] + (m[2] ?? '');
+      const to = rest.match(/[\w.+-]+@[\w-]+\.[\w.]+/)?.[0] ?? '';
       // "about dinner saying see you at 8" is a subject and a body, not one long
       // subject: stop the subject where the body starts
       const subject =
@@ -391,6 +395,256 @@ export const RECIPES: Recipe[] = [
         source: 'recipe',
         recipeId: 'device.recents',
         steps: [{ verb: 'key', key: 'recents' }, { verb: 'look' }],
+      };
+    },
+  },
+
+  /* ------------------------------------------------------------------------
+   * THE PHONE'S OWN VOCABULARY
+   *
+   * Alarms, timers, settings pages, navigation, mail, texts, calendar entries and
+   * translation are all things Android can be asked to do by name. They used to
+   * need a Kotlin change and a release; now they are one intent each, so the list
+   * can grow without the app growing. Every one of them is something you ask for
+   * by saying it, in any of the three languages.
+   * --------------------------------------------------------------------- */
+
+  {
+    id: 'alarm.set',
+    title: 'Set an alarm',
+    build: (text) => {
+      const m =
+        text.match(/\b(?:set|put|make|create|add)\s+(?:an?\s+)?alarm\s*(?:for|at|to)?\s*(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)?\b/i) ??
+        text.match(/\b(?:wake\s+me|wake\s+up)\s*(?:at|by|around)?\s*(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)?\b/i) ??
+        text.match(/^alarm\s*(?:for|at)?\s*(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)?\b/i) ??
+        // "6 am alarm", "6 గంటలకు అలారం"
+        text.match(/(\d{1,2})(?:[:.](\d{2}))?\s*(?:o'?clock)?\s*(am|pm)?\s*(?:ki|ku|ke)?\s*(?:alarm|hours?)\b/i);
+      if (!m) return null;
+      let hour = Number(m[1]);
+      const minute = Number(m[2] ?? '0');
+      const half = (m[3] ?? '').toLowerCase();
+      if (half === 'pm' && hour < 12) hour += 12;
+      if (half === 'am' && hour === 12) hour = 0;
+      if (!Number.isFinite(hour) || hour > 23 || minute > 59) return null;
+      const pretty = `${String(hour % 12 === 0 ? 12 : hour % 12).padStart(2, '0')}:${String(minute).padStart(2, '0')} ${hour < 12 ? 'AM' : 'PM'}`;
+      return {
+        say: `Alarm for ${pretty}.`,
+        source: 'recipe',
+        recipeId: 'alarm.set',
+        steps: [
+          {
+            verb: 'intent',
+            action: 'android.intent.action.SET_ALARM',
+            extras: {
+              'android.intent.extra.alarm.HOUR': hour,
+              'android.intent.extra.alarm.MINUTES': minute,
+              'android.intent.extra.alarm.SKIP_UI': true,
+              'android.intent.extra.alarm.MESSAGE': 'Nick',
+            },
+          },
+          { verb: 'look', note: 'the alarm is saved' },
+        ],
+      };
+    },
+  },
+  {
+    id: 'timer.set',
+    title: 'Set a timer',
+    build: (text) => {
+      const m = text.match(
+        /\b(?:set|start|put)\s+(?:a\s+)?timer\s+(?:for\s+)?(\d+(?:\.\d+)?)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b/i,
+      ) ??
+        text.match(/\bremind\s+me\s+in\s+(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b/i) ??
+        // the word order Telugu and Hindi use: "10 minutes timer"
+        text.match(/(\d+(?:\.\d+)?)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)\s*(?:(?:ka|ke|ki|का|की|के)\s+)?(?:timer|alarm)\b/i) ??
+        // and the other order, "timer 5 minutes"
+        text.match(/(?:timer|alarm)\s*(?:for)?\s*(\d+(?:\.\d+)?)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b/i);
+      if (!m) return null;
+      const n = Number(m[1]);
+      const unit = m[2].toLowerCase();
+      const seconds = Math.round(n * (unit.startsWith('h') ? 3600 : unit.startsWith('m') && !unit.startsWith('mi') ? 60 : unit.startsWith('mi') ? 60 : 1));
+      if (!Number.isFinite(seconds) || seconds < 1 || seconds > 86_400) return null;
+      return {
+        say: `Timer for ${n} ${unit}.`,
+        source: 'recipe',
+        recipeId: 'timer.set',
+        steps: [
+          {
+            verb: 'intent',
+            action: 'android.intent.action.SET_TIMER',
+            extras: {
+              'android.intent.extra.alarm.LENGTH': seconds,
+              'android.intent.extra.alarm.SKIP_UI': true,
+              'android.intent.extra.alarm.MESSAGE': 'Nick',
+            },
+          },
+          { verb: 'look', note: 'the timer is running' },
+        ],
+      };
+    },
+  },
+  {
+    id: 'settings.page',
+    title: 'Open a settings page',
+    build: (text) => {
+      const PAGES: [RegExp, string, string][] = [
+        [/\bwi-?fi\b|\binternet\b/i, 'android.settings.WIFI_SETTINGS', 'Wi-Fi'],
+        [/\bbluetooth\b/i, 'android.settings.BLUETOOTH_SETTINGS', 'Bluetooth'],
+        [/\b(?:mobile\s+data|data\s+usage|sim)\b/i, 'android.settings.NETWORK_OPERATOR_SETTINGS', 'mobile network'],
+        [/\bairplane\b|\baeroplane\b/i, 'android.settings.AIRPLANE_MODE_SETTINGS', 'aeroplane mode'],
+        [/\bbattery\b/i, 'android.settings.BATTERY_SAVER_SETTINGS', 'battery'],
+        [/\b(?:display|brightness|dark\s+mode)\b/i, 'android.settings.DISPLAY_SETTINGS', 'display'],
+        [/\b(?:sound|volume|ringtone)\b/i, 'android.settings.SOUND_SETTINGS', 'sound'],
+        [/\b(?:storage|memory)\b/i, 'android.settings.INTERNAL_STORAGE_SETTINGS', 'storage'],
+        [/\b(?:location|gps)\b/i, 'android.settings.LOCATION_SOURCE_SETTINGS', 'location'],
+        [/\b(?:apps?|applications?)\b/i, 'android.settings.APPLICATION_SETTINGS', 'apps'],
+        [/\b(?:keyboard|input\s+method)\b/i, 'android.settings.INPUT_METHOD_SETTINGS', 'keyboard'],
+        [/\b(?:security|fingerprint|screen\s*lock)\b/i, 'android.settings.SECURITY_SETTINGS', 'security'],
+        [/\b(?:language|locale)\b/i, 'android.settings.LOCALE_SETTINGS', 'language'],
+        [/\bnotifications?\b/i, 'android.settings.NOTIFICATION_SETTINGS', 'notifications'],
+        [/\b(?:accessibility|screen\s*reader)\b/i, 'android.settings.ACCESSIBILITY_SETTINGS', 'accessibility'],
+        [/\b(?:date|time\s+zone)\b/i, 'android.settings.DATE_SETTINGS', 'date and time'],
+      ];
+      const page = PAGES.find(([pattern]) => pattern.test(text));
+      const asked = /\bsettings?\b/i.test(text) || /\b(?:turn\s+on|turn\s+off|enable|disable|switch\s+on|switch\s+off)\b/i.test(text);
+      if (!page || !asked) return null;
+      return {
+        // honest: an app cannot flip another app's switch, but it can put the switch
+        // in front of you, which is the whole job
+        say: `Opening ${page[2]} settings — the switch is there.`,
+        source: 'recipe',
+        recipeId: 'settings.page',
+        steps: [{ verb: 'intent', action: page[1] }, { verb: 'wait', ms: 700 }, { verb: 'look', note: `${page[2]} settings are open` }],
+      };
+    },
+  },
+  {
+    id: 'maps.navigate',
+    title: 'Navigate somewhere',
+    build: (text) => {
+      const m =
+        text.match(/\b(?:navigate|route|directions?)\s+(?:me\s+)?to\s+(.+)$/i) ??
+        text.match(/\btake\s+me\s+to\s+(.+)$/i) ??
+        text.match(/\bhow\s+(?:do\s+i|to)\s+(?:get|go)\s+to\s+(.+)$/i);
+      if (!m) return null;
+      const place = m[1].replace(/[?.!]+$/, '').trim();
+      if (place.length < 2) return null;
+      return {
+        say: `Getting directions to ${place}.`,
+        source: 'recipe',
+        recipeId: 'maps.navigate',
+        steps: [
+          { verb: 'deep_link', url: `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(place)}` },
+          { verb: 'wait', ms: 900 },
+          { verb: 'look', note: `route to ${place}` },
+        ],
+      };
+    },
+  },
+  {
+    id: 'maps.find',
+    title: 'Find something nearby',
+    build: (text) => {
+      const m =
+        text.match(/\b(?:find|show|search)\s+(?:me\s+)?(?:the\s+)?(.+?)\s+near\s+(?:me|here|by)\b/i) ??
+        text.match(/\b(.+?)\s+near\s+(?:me|here)\b/i) ??
+        text.match(/\bwhere\s+(?:is|are)\s+(?:the\s+)?(.+?)\s+(?:near|around)\s+(?:me|here)\b/i);
+      if (!m) return null;
+      const what = m[1].replace(/[?.!]+$/, '').trim();
+      if (what.length < 2 || what.length > 60) return null;
+      return {
+        say: `Looking for ${what} near you.`,
+        source: 'recipe',
+        recipeId: 'maps.find',
+        steps: [
+          { verb: 'deep_link', url: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${what} near me`)}` },
+          { verb: 'wait', ms: 900 },
+          { verb: 'look', note: `${what} near you` },
+        ],
+      };
+    },
+  },
+  {
+    id: 'sms.compose',
+    title: 'Write a text message',
+    build: (text) => {
+      const m = text.match(
+        /\b(?:send\s+)?(?:an?\s+)?(?:sms|text\s+message)\s+to\s+(\+?[\d][\d\s-]{6,15})\s*(?:saying|that|with|:)?\s*(.*)$/i,
+      );
+      if (!m) return null;
+      const digits = m[1].replace(/[\s-]/g, '');
+      const body = (m[2] ?? '').trim();
+      return {
+        say: body ? 'Opening the message with the text typed — you press send.' : `Opening a message to ${digits}.`,
+        source: 'recipe',
+        recipeId: 'sms.compose',
+        steps: [
+          {
+            verb: 'intent',
+            action: 'android.intent.action.SENDTO',
+            data: `smsto:${digits}`,
+            ...(body ? { extras: { sms_body: body } } : {}),
+          },
+          { verb: 'wait', ms: 700 },
+          { verb: 'look', note: 'the message is ready to send' },
+        ],
+      };
+    },
+  },
+  {
+    id: 'calendar.add',
+    title: 'Put something in the calendar',
+    build: (text) => {
+      const m = text.match(/\b(?:add|put|create)\s+(?:an?\s+)?(?:event|meeting|appointment)\b(.*)$/i) ??
+        text.match(/\b(?:schedule|book)\s+(?:an?\s+)?(?:event|meeting|appointment)\b(.*)$/i);
+      if (!m) return null;
+      const rest = m[1].replace(/^[\s:,-]+/, '').trim();
+      const quoted = rest.match(/["“']([^"”']{2,80})["”']/)?.[1];
+      const title = (quoted ?? rest.replace(/\b(?:tomorrow|today|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?|on\s+\w+day)\b.*$/i, '').trim()) || 'Event';
+      return {
+        say: 'Opening the calendar with the event filled in — you pick the time.',
+        source: 'recipe',
+        recipeId: 'calendar.add',
+        steps: [
+          {
+            verb: 'intent',
+            action: 'android.intent.action.INSERT',
+            data: 'content://com.android.calendar/events',
+            extras: { title: title.slice(0, 80) },
+          },
+          { verb: 'wait', ms: 800 },
+          { verb: 'look', note: 'the event form is open' },
+        ],
+      };
+    },
+  },
+  {
+    id: 'translate',
+    title: 'Translate something',
+    build: (text) => {
+      const m = text.match(/\btranslate\s+(.+?)\s+(?:in)?to\s+(\w+)\s*$/i) ?? text.match(/\b(?:what\s+is|how\s+do\s+you\s+say)\s+(.+?)\s+in\s+(\w+)\s*$/i);
+      if (!m) return null;
+      const LANGS: Record<string, string> = {
+        telugu: 'te', telgu: 'te', telungu: 'te', hindi: 'hi', english: 'en', tamil: 'ta', kannada: 'kn',
+        malayalam: 'ml', marathi: 'mr', bengali: 'bn', urdu: 'ur', french: 'fr', spanish: 'es',
+        german: 'de', japanese: 'ja', chinese: 'zh-CN', arabic: 'ar', russian: 'ru',
+      };
+      const code = LANGS[m[2].toLowerCase()];
+      if (!code) return null;
+      const phrase = m[1].replace(/["“”']/g, '').trim();
+      if (!phrase) return null;
+      return {
+        say: 'Opening the translation.',
+        source: 'recipe',
+        recipeId: 'translate',
+        steps: [
+          {
+            verb: 'deep_link',
+            url: `https://translate.google.com/?sl=auto&tl=${code}&text=${encodeURIComponent(phrase)}&op=translate`,
+          },
+          { verb: 'wait', ms: 900 },
+          { verb: 'look', note: 'read the translation' },
+        ],
       };
     },
   },

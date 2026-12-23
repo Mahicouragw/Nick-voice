@@ -1095,3 +1095,67 @@ test('swipe and page gestures are expressed as fractions of the screen', async (
     assert.ok(swipeOf(text), `"${text}" produced no gesture`);
   }
 });
+
+/**
+ * The phone's own vocabulary.
+ *
+ * An alarm, a timer, a settings page, a route, a text, a calendar entry, a translation:
+ * these are things Android can be asked to do by name, so they belong in recipes rather
+ * than in a Kotlin release. Each one answers in the language it was asked in.
+ */
+test('alarms, timers, settings, routes, texts and translations are recipes', async () => {
+  const { matchRecipe } = await import('../shared/agent/recipes.ts');
+  const recipeOf = (text: string) => matchRecipe(text, { media: [] });
+  const first = (text: string) => recipeOf(text)?.steps[0];
+
+  const alarm = first('set an alarm for 6:30 am');
+  assert.equal(recipeOf('set an alarm for 6:30 am')?.recipeId, 'alarm.set');
+  assert.equal(alarm?.verb, 'intent');
+  if (alarm?.verb === 'intent') {
+    assert.equal(alarm.action, 'android.intent.action.SET_ALARM');
+    assert.equal(alarm.extras?.['android.intent.extra.alarm.HOUR'], 6);
+    assert.equal(alarm.extras?.['android.intent.extra.alarm.MINUTES'], 30);
+  }
+
+  // pm becomes 24-hour, 12 am becomes midnight, and the words people use still work
+  const pm = first('set alarm at 7 pm');
+  if (pm?.verb === 'intent') assert.equal(pm.extras?.['android.intent.extra.alarm.HOUR'], 19);
+  const midnight = first('wake me at 12 am');
+  if (midnight?.verb === 'intent') assert.equal(midnight.extras?.['android.intent.extra.alarm.HOUR'], 0);
+
+  const timer = first('set a timer for 10 minutes');
+  assert.equal(timer?.verb, 'intent');
+  if (timer?.verb === 'intent') assert.equal(timer.extras?.['android.intent.extra.alarm.LENGTH'], 600);
+
+  // a settings page: honest about being a page, not a switch
+  const wifi = first('open wifi settings');
+  assert.equal(wifi?.verb, 'intent');
+  if (wifi?.verb === 'intent') assert.equal(wifi.action, 'android.settings.WIFI_SETTINGS');
+  const bluetooth = first('turn on bluetooth');
+  if (bluetooth?.verb === 'intent') assert.equal(bluetooth.action, 'android.settings.BLUETOOTH_SETTINGS');
+
+  // a route, a nearby search, a text with a body, a calendar entry, a translation
+  assert.match(String((first('navigate to Hitech city') as { url?: string })?.url), /maps\/dir\/\?api=1&destination=Hitech/i);
+  assert.match(String((first('restaurants near me') as { url?: string })?.url), /maps\/search\/\?api=1&query=restaurants/i);
+  const sms = first('send an sms to 9876543210 saying I am late');
+  assert.equal(sms?.verb, 'intent');
+  if (sms?.verb === 'intent') {
+    assert.equal(sms.data, 'smsto:9876543210');
+    assert.equal(sms.extras?.sms_body, 'I am late');
+  }
+  const event = first('add an event dinner tomorrow at 8');
+  if (event?.verb === 'intent') {
+    assert.equal(event.action, 'android.intent.action.INSERT');
+    assert.equal(event.extras?.title, 'dinner');
+  }
+  assert.match(String((first('translate good morning to telugu') as { url?: string })?.url), /tl=te&text=good%20morning/i);
+  assert.match(String((first('email ravi@x.com about dinner saying see you at 8') as { url?: string })?.url), /^mailto:ravi@x\.com\?subject=dinner&body=see/i);
+
+  // and in Telugu and Hindi, in the word order those languages use
+  assert.equal(recipeOf('అలారం 6 కి పెట్టు')?.recipeId, 'alarm.set');
+  assert.equal(recipeOf('6 గంటలకు అలారం')?.recipeId, 'alarm.set');
+  assert.equal(recipeOf('10 నిమిషాల టైమర్ పెట్టు')?.recipeId, 'timer.set');
+  assert.equal(recipeOf('5 मिनट का टाइमर')?.recipeId, 'timer.set');
+  assert.equal(recipeOf('वाईफाई सेटिंग्स खोलो')?.recipeId, 'settings.page');
+  assert.equal(recipeOf('వైఫై సెట్టింగ్స్ తెరువు')?.recipeId, 'settings.page');
+});

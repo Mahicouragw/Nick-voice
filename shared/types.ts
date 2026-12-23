@@ -88,6 +88,18 @@ export type Action =
   | { verb: 'clear'; target?: Target }
   | { verb: 'swipe'; from: { x: number; y: number }; to: { x: number; y: number }; durationMs?: number }
   | { verb: 'scroll'; direction: 'up' | 'down' | 'left' | 'right'; amount?: number }
+  /**
+   * Any Android intent, by name. Alarms, timers, settings pages, calendar entries and
+   * navigation all come through here, so a new one is a recipe rather than a release.
+   */
+  | {
+      verb: 'intent';
+      action: string;
+      data?: string;
+      type?: string;
+      package?: string;
+      extras?: Record<string, string | number | boolean>;
+    }
   | { verb: 'key'; key: 'back' | 'home' | 'recents' | 'enter' | 'tab' }
   | { verb: 'open_app'; app: string }
   | { verb: 'deep_link'; url: string }

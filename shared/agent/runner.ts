@@ -107,7 +107,9 @@ export class AgentRunner {
     return this.o.speed === 'fast' ? 0.4 : this.o.speed === 'deliberate' ? 2 : 1;
   }
 
-  private static readonly MUTATING = new Set(['tap', 'long_press', 'select', 'type', 'clear', 'swipe', 'scroll', 'key']);
+  // guide mode points instead of acting, and an intent launches another app just as
+  // surely as a tap does
+  private static readonly MUTATING = new Set(['tap', 'long_press', 'select', 'type', 'clear', 'swipe', 'scroll', 'key', 'intent']);
 
   /** In guide mode, anything that would change the phone becomes a pointer. */
   private asGuide(action: Action): Action {

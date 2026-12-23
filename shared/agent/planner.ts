@@ -74,6 +74,10 @@ const HELP = [
   '• "play lofi on spotify"',
   '• "take a selfie"',
   '• "scroll down" / "go back" / "tap Search"',
+  '• "set an alarm for 6:30" / "timer for 10 minutes"',
+  '• "open wifi settings" / "navigate to <place>" / "<something> near me"',
+  '• "email a@b.com about dinner" / "sms 98765 saying I am late"',
+  '• "add an event dinner tomorrow" / "translate good morning to telugu"',
   'In Telugu or Hindi too — "యూట్యూబ్ తెరిచి lofi ప్లే చెయ్", "व्हाट्सएप खोलो", "youtube kholo aur lofi bajao".',
 ].join('\n');
 
