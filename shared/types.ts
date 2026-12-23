@@ -92,6 +92,9 @@ export type Action =
    * Any Android intent, by name. Alarms, timers, settings pages, calendar entries and
    * navigation all come through here, so a new one is a recipe rather than a release.
    */
+  | { verb: 'volume'; direction: 'up' | 'down' | 'mute' | 'unmute' | 'max' }
+  | { verb: 'media'; control: 'play' | 'pause' | 'toggle' | 'next' | 'previous' | 'stop' }
+  | { verb: 'global'; name: 'notifications' | 'quicksettings' | 'screenshot' | 'lock' | 'power' | 'recents' }
   | {
       verb: 'intent';
       action: string;

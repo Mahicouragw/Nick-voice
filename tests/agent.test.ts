@@ -1159,3 +1159,64 @@ test('alarms, timers, settings, routes, texts and translations are recipes', asy
   assert.equal(recipeOf('वाईफाई सेटिंग्स खोलो')?.recipeId, 'settings.page');
   assert.equal(recipeOf('వైఫై సెట్టింగ్స్ తెరువు')?.recipeId, 'settings.page');
 });
+
+/**
+ * The switches on the phone, and the three tones that replace talking.
+ *
+ * Volume, media buttons, the shade, the quick panel, a screenshot and the lock screen are
+ * the things people ask for out loud with their hands busy — which is the whole reason a
+ * voice assistant exists. Each is one action, and each answers in the language it was
+ * asked in.
+ */
+test('volume, media and the notification shade are commands in three languages', async () => {
+  const { matchRecipe } = await import('../shared/agent/recipes.ts');
+  const stepOf = (text: string) => matchRecipe(text, { media: [] })?.steps[0];
+
+  const cases: [string, string][] = [
+    ['volume up', 'up'],
+    ['turn it up', 'up'],
+    ['volume down', 'down'],
+    ['make it quieter', 'down'],
+    ['mute', 'mute'],
+    ['full volume', 'max'],
+    ['వాల్యూమ్ పెంచు', 'up'],
+    ['ఆవాజ్ తగ్గించు'.replace('ఆవాజ్', 'వాల్యూమ్'), 'down'],
+    ['आवाज़ बढ़ाओ', 'up'],
+    ['म्यूट करो', 'mute'],
+  ];
+  for (const [text, direction] of cases) {
+    const step = stepOf(text);
+    assert.equal(step?.verb, 'volume', `"${text}" did not change the volume`);
+    if (step?.verb === 'volume') assert.equal(step.direction, direction, `"${text}" went the wrong way`);
+  }
+
+  const media: [string, string][] = [
+    ['next song', 'next'],
+    ['previous track', 'previous'],
+    ['pause music', 'pause'],
+    ['अगला गाना', 'next'],
+  ];
+  for (const [text, control] of media) {
+    const step = stepOf(text);
+    assert.equal(step?.verb, 'media', `"${text}" did not press a media button`);
+    if (step?.verb === 'media') assert.equal(step.control, control);
+  }
+
+  const gestures: [string, string][] = [
+    ['take a screenshot', 'screenshot'],
+    ['open notifications', 'notifications'],
+    ['quick settings', 'quicksettings'],
+    ['lock the phone', 'lock'],
+    ['फोन लॉक करो', 'lock'],
+    ['స్క్రీన్షాట్ తీసుకో', 'screenshot'],
+  ];
+  for (const [text, name] of gestures) {
+    const step = stepOf(text);
+    assert.equal(step?.verb, 'global', `"${text}" did not reach a system gesture`);
+    if (step?.verb === 'global') assert.equal(step.name, name);
+  }
+
+  // "play lofi on youtube" must never become a media button
+  const lofi = matchRecipe('play lofi on youtube', { media: [] })?.steps[0];
+  assert.notEqual(lofi?.verb, 'media', 'a media button stole a YouTube request');
+});
