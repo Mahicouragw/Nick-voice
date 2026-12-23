@@ -50,9 +50,21 @@ object Voice {
         Regex("[\\u0A00-\\u0A7F]") to "pa-IN",
     )
 
-    /** The language a sentence is written in, from its script. English otherwise. */
-    fun detect(text: String): String =
-        SCRIPTS.firstOrNull { (pattern, _) -> pattern.containsMatchIn(text) }?.second ?: "en-IN"
+    /**
+     * The language a sentence is written in.
+     *
+     * The script is the honest signal, and it is not the only one: most people type
+     * and dictate Telugu and Hindi in Latin letters ("open chey", "youtube kholo"),
+     * and answering those in English is answering a different question.
+     */
+    fun detect(text: String): String {
+        SCRIPTS.firstOrNull { (pattern, _) -> pattern.containsMatchIn(text) }?.let { return it.second }
+        if (Regex("\\b(chey|cheyi|cheyandi|aapu|teruvu|teeruvu|pampu|chudu|venakki|kindaki|vaayinchu|chalu|vaddu)\\b",
+                RegexOption.IGNORE_CASE).containsMatchIn(text)) return "te-IN"
+        if (Regex("\\b(kholo|karo|bajao|chalao|bhejo|likho|dikhao|ruko|roko|band|bat|kijiye)\\b",
+                RegexOption.IGNORE_CASE).containsMatchIn(text)) return "hi-IN"
+        return "en-IN"
+    }
 
     /**
      * The tag to use: the person's choice when they made one, otherwise what they

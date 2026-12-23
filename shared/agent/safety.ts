@@ -110,7 +110,48 @@ export function gate(action: Action, screen: Screen, cfg: SafetyConfig, confirms
 }
 
 /** Phrases that must end a run immediately, wherever they appear. */
-export const STOP_WORDS = ['stop', 'cancel', 'abort', 'halt', 'never mind', 'nevermind', 'quit', 'hang up', 'that is enough'];
+/**
+ * The kill switch, in the languages it will actually be shouted in.
+ *
+ * A person stopping an assistant does not translate first, and a stop that only
+ * works in English is a stop that does not work.
+ */
+export const STOP_WORDS = [
+  'stop',
+  'cancel',
+  'abort',
+  'halt',
+  'never mind',
+  'nevermind',
+  'quit',
+  'hang up',
+  'that is enough',
+  // Telugu
+  'ఆపు',
+  'ఆపండి',
+  'ఆగు',
+  'ఆగండి',
+  'చాలు',
+  'వద్దు',
+  // Hindi
+  'रुको',
+  'रोको',
+  'बंद करो',
+  'बस',
+  'नहीं चाहिए',
+  'रद्द करो',
+  // romanised, how it arrives from a keyboard
+  'aapu',
+  'aapandi',
+  'aagu',
+  'chalu',
+  'vaddu',
+  'ruko',
+  'roko',
+  'band karo',
+  'bas',
+  'radd karo',
+];
 
 /**
  * Fail safe: a sentence that BEGINS with "stop" wins, even mid-task. The cost
