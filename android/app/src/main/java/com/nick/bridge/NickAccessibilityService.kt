@@ -106,6 +106,10 @@ class NickAccessibilityService : AccessibilityService() {
             }
             "scroll" -> scroll(action.optString("direction", "down"), action.optInt("amount", 0))
             "open_app" -> openApp(action.getString("app"))
+            // One verb for the whole Android intent vocabulary: an alarm, a timer, a
+            // settings page, a calendar entry, a navigation request. Each of these used
+            // to be a Kotlin change; now it is a recipe or a model step.
+            "intent" -> runIntent(action)
             "deep_link" -> deepLink(action.getString("url"))
             // A call is a commit action: the safety gate has already asked the
             // person. ACTION_CALL with permission, ACTION_DIAL without — either
@@ -353,6 +357,42 @@ class NickAccessibilityService : AccessibilityService() {
             true to "dialler open with $digits — the green button is a tap away"
         } catch (e: Exception) {
             false to "no dialler on this phone"
+        }
+    }
+
+    /**
+     * Anything Android can be asked to do, by its own name.
+     *
+     * The freedom is the point: SET_ALARM, SET_TIMER, WIFI_SETTINGS, INSERT an event,
+     * google.navigation, a market search. A missing handler is reported as this phone
+     * not having that app, never as success.
+     */
+    private fun runIntent(action: JSONObject): Pair<Boolean, String> {
+        val name = action.optString("action", "").trim()
+        if (name.isEmpty()) return false to "no intent action"
+        val intent = android.content.Intent(name)
+        action.optString("data", "").trim().takeIf { it.isNotEmpty() }?.let { intent.data = android.net.Uri.parse(it) }
+        action.optString("type", "").trim().takeIf { it.isNotEmpty() }?.let { intent.type = it }
+        action.optString("package", "").trim().takeIf { it.isNotEmpty() }?.let { intent.setPackage(it) }
+        action.optJSONObject("extras")?.let { extras ->
+            for (key in extras.keys()) {
+                when (val v = extras.get(key)) {
+                    is Int -> intent.putExtra(key, v)
+                    is Long -> intent.putExtra(key, v)
+                    is Boolean -> intent.putExtra(key, v)
+                    is Double -> intent.putExtra(key, v.toInt())
+                    else -> intent.putExtra(key, v.toString())
+                }
+            }
+        }
+        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            startActivity(intent)
+            val short = name.removePrefix("android.intent.action.").removePrefix("android.settings.").lowercase()
+            true to "opened $short"
+        } catch (e: Exception) {
+            val short = name.removePrefix("android.intent.action.").removePrefix("android.settings.").lowercase()
+            false to "this phone has no app for \"$short\""
         }
     }
 

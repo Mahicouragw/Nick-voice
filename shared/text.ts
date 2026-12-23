@@ -52,6 +52,8 @@ export function describeAction(a: Action): string {
       return `clear text${a.target ? ` in ${describeTarget(a.target)}` : ''}`;
     case 'swipe':
       return `swipe (${Math.round(a.from.x)},${Math.round(a.from.y)}) → (${Math.round(a.to.x)},${Math.round(a.to.y)})`;
+    case 'intent':
+      return `${a.action.replace(/^android\.(intent\.action|settings)\./i, '').toLowerCase()}${a.data ? ` ${a.data}` : ''}`;
     case 'scroll':
       return `scroll ${a.direction}${a.amount ? ` ${a.amount}px` : ''}`;
     case 'key':
