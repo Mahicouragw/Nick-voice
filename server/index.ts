@@ -349,6 +349,16 @@ app.post('/api/run', async (req, res) => {
     res.write(`${JSON.stringify(e)}\n`);
   };
 
+  // one phone, and the person is talking to it: if this session has no phone but
+  // exactly one is attached anywhere, that phone is the one being talked to
+  if (!isBridge(s)) {
+    const attached = hub.deviceFor(s.id) ?? (hub.count() === 1 ? hub.first() : null);
+    if (attached) {
+      s.device = attached;
+      s.phone = attached.label;
+    }
+  }
+
   s.running = true;
   s.abort = new AbortController();
   const startedAt = new Date();

@@ -145,3 +145,21 @@ model with vision, retries once, and remembers the choice — in memory and in
 You can also do it by hand in the console: **Settings → Model → Find a working
 model**, then tap one. That writes the same file. `GEMINI_MODEL` in the
 environment still wins for the first attempt; it is only a starting guess now.
+
+## Vision without Gemini
+
+Seeing is not a Gemini feature any more. Each provider carries the models that can
+see, and a picture takes that road through the same key:
+
+| Provider | Sees with | Cost |
+|---|---|---|
+| Groq | `meta-llama/llama-4-scout-17b-16e-instruct`, then Maverick, then the 3.2 vision previews | free tier |
+| OpenRouter | `google/gemma-3-27b-it:free`, `qwen/qwen2.5-vl-72b-instruct:free`, Llama 3.2 vision `:free` | free |
+| Gemini | flash-class model auto-discovered from `/models` | free tier |
+| Ollama | whatever `OLLAMA_VISION_MODEL` names, on your own machine | free, local |
+
+A text model that is asked to look answers with a 400 that means nothing to a
+person, so the picture goes straight to the vision candidates; a retired model name
+costs one request and the next candidate answers. Override the order with
+`GROQ_VISION_MODEL`, `OPENROUTER_VISION_MODEL` (comma-separated) or
+`OLLAMA_VISION_MODEL` (one model).
