@@ -144,8 +144,8 @@ test('offline planner: unknown goals fail gracefully and suggest what works', as
   const result = await runner.run('reconcile my quarterly tax filing');
   assert.equal(result.steps, 0);
   const said = events.filter((e) => e.type === 'assistant').map((e) => e.text).join(' ');
-  assert.match(said, /don't have a recipe/i);
-  assert.match(said, /open Instagram/);
+  assert.match(said, /not sure how to do that/i, 'it says so plainly');
+  assert.match(said, /open Instagram/, 'and it lists things that do work');
 });
 
 /* --------------------------------------------- live session: follow-ups */
@@ -906,4 +906,35 @@ test('call, whatsapp, mail and spotify resolve offline, and "play" is not a game
   assert.equal(resolveApp('dial the phone')?.package, 'com.google.android.dialer');
   assert.equal(resolveApp('spotify')?.package, 'com.spotify.music');
   assert.equal(resolveApp('facebook')?.package, 'com.facebook.katana');
+});
+
+/**
+ * The plumbing must not reach the person.
+ *
+ * "no model key is configured" was shown to someone who asked for a song, and it is
+ * also a sentence that tells a stranger what to attack. `forUser` keeps the task and
+ * drops the deployment.
+ */
+test('nothing about keys, providers or files reaches a person', async () => {
+  const { forUser, forUserError, isInternal } = await import('../shared/userText.ts');
+
+  const told = [
+    "I don't have a recipe for that yet, and no model key is configured.",
+    'Gemini 400: API key not valid',
+    'The provider failed: 429 quota exceeded',
+    'ENOENT: open .data/keys.json',
+    'recipe source: heuristic, planner=none',
+  ];
+  for (const line of told) {
+    const out = forUser(line);
+    assert.ok(out.length > 0, 'a person always gets a sentence');
+    assert.equal(isInternal(out), false, `leaked: ${out}`);
+    assert.ok(!/\bapi key|provider|\.data\/|planner=/i.test(out), `leaked: ${out}`);
+  }
+
+  // the work itself survives
+  assert.equal(forUser('Playing lofi on YouTube.'), 'Playing lofi on YouTube.');
+  assert.equal(forUser('What is Gemini?'), 'What is Gemini?', 'a question is not a diagnosis');
+  assert.equal(forUserError('permission denied by user'), 'permission denied by user');
+  assert.match(forUserError('ENOENT: .data/keys.json'), /did not work|try again/i);
 });

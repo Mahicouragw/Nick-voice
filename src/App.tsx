@@ -14,6 +14,7 @@ import {
   type StreamEvent,
 } from './api.ts';
 import { useVoice } from './useVoice.ts';
+import { DEV } from './clean.ts';
 import { screenDigest } from '../shared/text.ts';
 import { isStopPhrase } from '../shared/agent/safety.ts';
 import type { Screen } from '../shared/types.ts';
@@ -174,8 +175,9 @@ export default function App() {
           </div>
         </div>
         <div className="top-actions">
-          <span className={`badge ${boot?.provider ? 'badge-live' : ''}`} title={boot?.planner}>
-            {boot?.provider ? boot.provider.label : 'recipes only (no key)'}
+          {/* online / offline are the only two states a person needs to know */}
+          <span className={`badge ${boot?.provider ? 'badge-live' : ''}`}>
+            {boot?.provider ? 'online' : 'basic mode'}
           </span>
           <button
             className={`ghost ${voice.listening ? 'on' : ''}`}
@@ -229,12 +231,9 @@ export default function App() {
         </div>
       )}
       {voice.error && <div className="banner error">{voice.error}</div>}
-      {!boot?.provider && boot && (
+      {!boot?.provider && boot && DEV && (
         <div className="banner info">
-          No model key yet — recipes still work offline. Paste a free key in{' '}
-          <button className="link" onClick={() => setPanel('settings')}>Settings → Connect a model</button>{' '}
-          to let Nick improvise anything.{' '}
-          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Get a Gemini key ↗</a>
+          Basic mode — recipes only. <button className="link" onClick={() => setPanel('settings')}>Settings → Connect a model</button>
         </div>
       )}
 
@@ -242,9 +241,11 @@ export default function App() {
         <section className="stage">
           <Phone screen={screen} glow={running} />
           <div className="stage-foot">
-            <button className="link" onClick={() => setShowDigest((v) => !v)}>
-              {showDigest ? 'hide' : 'show'} what Nick sees
-            </button>
+            {DEV && (
+              <button className="link" onClick={() => setShowDigest((v) => !v)}>
+                {showDigest ? 'hide' : 'show'} what Nick sees
+              </button>
+            )}
             <span className={`status ${running ? 'busy' : ''}`}>
               {running ? 'working…' : pending ? 'waiting for you' : 'idle'}
             </span>

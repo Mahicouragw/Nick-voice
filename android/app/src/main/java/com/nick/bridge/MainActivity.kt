@@ -119,6 +119,11 @@ class MainActivity : AppCompatActivity() {
         // the difference between an app and an assistant: it keeps listening while
         // you are in another app
         val bAlways = Button(this).apply { text = "👂 Always listen (works in any app)" }
+        // the difference between a microphone in the room and an assistant: one
+        // word that wakes it. On by default; off when the person is alone.
+        val bWake = Button(this).apply {
+            text = if (NickPrefs.wakeRequired(this@MainActivity)) "🗣 Wake word: “Hey Nick” — on" else "🗣 Wake word: off (every sentence counts)"
+        }
         val bChange = Button(this).apply { text = "Change server" }
 
         connectButton.setOnClickListener {
@@ -149,6 +154,16 @@ class MainActivity : AppCompatActivity() {
         bTalk.setOnClickListener { startActivity(Intent(this, TalkActivity::class.java)) }
 
         alwaysButton = bAlways
+        bWake.setOnClickListener {
+            val now = !NickPrefs.wakeRequired(this)
+            NickPrefs.setWakeRequired(this, now)
+            bWake.text = if (now) "🗣 Wake word: “Hey Nick” — on" else "🗣 Wake word: off (every sentence counts)"
+            toast(
+                if (now) "Say “Hey Nick” first — then talk normally for 25 seconds."
+                else "Every sentence counts now. Turn this back on if the phone acts on things it overheard.",
+            )
+        }
+
         bAlways.setOnClickListener {
             if (VoiceService.running) {
                 VoiceService.stop(this)
@@ -168,7 +183,7 @@ class MainActivity : AppCompatActivity() {
             }
             VoiceService.start(this)
             bAlways.text = "⏹ Stop listening"
-            toast("Listening — say “stop” or use the notification")
+            toast("Listening — say “Hey Nick …”, and “stop” to finish")
         }
         bSettings.setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
 
@@ -204,7 +219,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(whyLine)
         root.addView(whereLine)
         root.addView(urlField)
-        listOf(connectButton, bWhy, bAlways, bTalk, bConsole, bSettings, bDisconnect, bChange).forEach { root.addView(it) }
+        listOf(connectButton, bWhy, bAlways, bWake, bTalk, bConsole, bSettings, bDisconnect, bChange).forEach { root.addView(it) }
         setContentView(root)
 
         root.addView(

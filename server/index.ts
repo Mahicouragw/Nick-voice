@@ -36,6 +36,7 @@ import { runTool } from './tools.ts';
 import { makeStore, type PublishedRow } from './store.ts';
 import { sftExamples, stats, toJsonl, toPlain } from './training.ts';
 import { createBridgeHub, type BridgeDevice } from './bridge.ts';
+import { forUser, forUserError } from '../shared/userText.ts';
 import { bridgeToken } from './tokens.ts';
 import type { AgentEvent, MediaFile } from '../shared/types.ts';
 
@@ -324,6 +325,34 @@ app.post('/api/device', (req, res) => {
   res.json({ ok: true, mode: 'bridge', screen: bridge.observe(), device: bridge.label });
 });
 
+/**
+ * One free tier, many phones.
+ *
+ * Every run costs the operator a request on a key they are paying for. A shared
+ * link is a shared link: without a ceiling, one person scripting the endpoint can
+ * exhaust the day for everyone. This is a per-address ceiling, small and in memory
+ * — it resets when the process does, which is fine for the thing it protects.
+ */
+const hits = new Map<string, { n: number; until: number }>();
+
+function limited(req: express.Request, limit: number, windowMs: number): boolean {
+  const ip = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.ip || 'unknown';
+  const now = Date.now();
+  const entry = hits.get(ip);
+  if (!entry || entry.until < now) {
+    hits.set(ip, { n: 1, until: now + windowMs });
+    // keep the map from growing without bound on a busy day
+    if (hits.size > 5_000) for (const [k, v] of hits) if (v.until < now) hits.delete(k);
+    return false;
+  }
+  entry.n += 1;
+  return entry.n > limit;
+}
+
+/** How many runs may be in flight at once, across everybody. */
+let runningNow = 0;
+const MAX_PARALLEL_RUNS = 12;
+
 /* --------------------------------------------------------------------- run */
 
 app.post('/api/run', async (req, res) => {
@@ -337,6 +366,15 @@ app.post('/api/run', async (req, res) => {
     res.status(429).json({ error: 'a run is already in progress — stop it first' });
     return;
   }
+  if (runningNow >= MAX_PARALLEL_RUNS) {
+    res.status(429).json({ error: 'Nick is busy on this server right now — try again in a moment' });
+    return;
+  }
+  if (limited(req, 60, 10 * 60_000)) {
+    res.status(429).json({ error: 'too many requests from this address — wait a minute and try again' });
+    return;
+  }
+  runningNow += 1;
 
   res.status(200);
   res.setHeader('content-type', 'application/x-ndjson; charset=utf-8');
@@ -344,9 +382,26 @@ app.post('/api/run', async (req, res) => {
   res.setHeader('x-accel-buffering', 'no');
   res.flushHeaders?.();
 
+  /**
+   * Everything written here goes to a screen and often to a speaker. The technical
+   * truth (which provider failed, what the key said) is logged on the server and
+   * never sent: a person asked for a song, not for a diagnosis of the deployment.
+   */
+  const clean = (e: AgentEvent | { type: string; [k: string]: unknown }) => {
+    const type = String((e as { type?: string }).type ?? '');
+    const text = (e as { text?: unknown }).text;
+    if (typeof text !== 'string') return e;
+    if (type === 'error') return { ...e, text: forUserError(text) };
+    if (type === 'assistant' || type === 'say') return { ...e, text: forUser(text, 'One moment — I could not finish that.') };
+    if (type === 'thought') return { ...e, text: forUser(text, '') };
+    return e;
+  };
+
   const write = (e: AgentEvent | { type: string; [k: string]: unknown }) => {
     if (res.writableEnded) return;
-    res.write(`${JSON.stringify(e)}\n`);
+    const safe = clean(e);
+    if (typeof (safe as { text?: unknown }).text === 'string' && (safe as { text: string }).text === '') return;
+    res.write(`${JSON.stringify(safe)}\n`);
   };
 
   // one phone, and the person is talking to it: if this session has no phone but
@@ -376,7 +431,7 @@ app.post('/api/run', async (req, res) => {
     write({
       type: 'thought',
       at: Date.now(),
-      text: `That is ${DAILY_MODEL_RUNS} model-driven runs today — the free quota has to last. Recipes still work, and the counter resets at midnight.`,
+      text: `That is enough for today — the rest still works, and the counter resets at midnight.`,
     });
   }
   const model = providers.length
@@ -463,9 +518,12 @@ app.post('/api/run', async (req, res) => {
       s.turns.push({ role: 'agent', text: `(${goal}) ${lastSaid}`.slice(0, 500), at: Date.now() });
     }
   } catch (err) {
-    write({ type: 'error', at: Date.now(), text: `run crashed: ${(err as Error).message}` });
+    // the crash itself is for the log; the person gets a sentence
+    console.error('  run crashed:', err);
+    write({ type: 'error', at: Date.now(), text: 'Something went wrong in the middle of that. Ask again and I will retry.' });
     result = { ok: false, said: [], steps: 0, stopped: 'crash', audit: [] };
   } finally {
+    runningNow = Math.max(0, runningNow - 1);
     s.running = false;
     s.abort = undefined;
   }
@@ -687,7 +745,9 @@ app.post('/api/storage', async (req, res) => {
 
 /* -------------------------------------------------------------- model keys */
 
-app.get('/api/keys', (_req, res) => {
+app.get('/api/keys', (req, res) => {
+  // which providers exist and which are set is a map of what to attack
+  if (!requireOwner(req, res)) return;
   const provider = currentProvider();
   res.json({
     active: provider ? { id: provider.id, label: provider.label, model: provider.model, vision: provider.vision } : null,
@@ -728,9 +788,10 @@ app.get('/api/model', async (_req, res) => {
 });
 
 app.post('/api/model', (req, res) => {
+  if (!requireOwner(req, res)) return;
   const provider = currentProvider();
   if (!provider) {
-    res.status(400).json({ error: 'no model key configured' });
+    res.status(400).json({ error: 'no model is connected on this server' });
     return;
   }
   const model = String((req.body as { model?: string })?.model ?? '').trim();
@@ -777,7 +838,7 @@ app.post('/api/vision', async (req, res) => {
   if (!providers.length) {
     return res.status(400).json({
       error:
-        'No model key configured. Add a free GEMINI_API_KEY (aistudio.google.com/apikey) in Render → Environment — looking at camera frames needs a vision model.',
+        'I cannot see pictures right now — tell me in words what is on the screen instead.',
     });
   }
 

@@ -61,6 +61,30 @@ class VoiceService : Service() {
             ctx.stopService(Intent(ctx, VoiceService::class.java))
         }
 
+        /**
+         * The wake word, and how it is spelled by people who are not typing.
+         *
+         * "hey nick", "ok nick", "nick", "నిక్", "निक" — and the recogniser will
+         * also produce "hey Nick!", "Hey, Nick" and "hey nicks".
+         */
+        private val WAKE = Regex(
+            "\\b(?:hey|hay|hi|hello|ok|okay|oi|aro)?[,\\s]*nick(?:s|y)?\\b",
+            RegexOption.IGNORE_CASE,
+        )
+        private val WAKE_TELUGU = Regex("నిక్|నిక్కు|నిక్\\s*విను|హే\\s*నిక్")
+        private val WAKE_HINDI = Regex("निक|हे\\s*निक")
+
+        /** How long one wake covers the sentences that follow it. */
+        private const val AWAKE_MS = 25_000L
+
+        fun hasWakeWord(text: String): Boolean =
+            WAKE.containsMatchIn(text) || WAKE_TELUGU.containsMatchIn(text) || WAKE_HINDI.containsMatchIn(text)
+
+        /** The sentence with the wake word taken out of the front. */
+        fun withoutWakeWord(text: String): String =
+            text.replace(WAKE, " ").replace(WAKE_TELUGU, " ").replace(WAKE_HINDI, " ")
+                .trim().trimStart(',', '!', '.', ':', '-').trim()
+
         /** "stop", "ఆపు", "रुको" — the kill switch, spoken. */
         fun isStopPhrase(text: String): Boolean {
             val t = text.lowercase(Locale.ROOT)
@@ -97,6 +121,9 @@ class VoiceService : Service() {
 
     /** set when the agent is waiting for a spoken yes/no */
     private var pendingConfirmId: String? = null
+
+    /** until this moment, sentences need no wake word (set by saying it) */
+    @Volatile private var awakeUntil = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -224,6 +251,8 @@ class VoiceService : Service() {
     /* ------------------------------------------------------------- thinking */
 
     private fun handle(text: String) {
+        // stopping is never gated: a person saying "stop" to a microphone must be
+        // obeyed in the same sentence, wake word or not
         if (isStopPhrase(text)) {
             speak("Stopping.")
             stopSelf()
@@ -235,30 +264,27 @@ class VoiceService : Service() {
         // can give it while their hands are busy
         val pending = pendingConfirmId
         if (pending != null) {
-            if (isYes(text)) {
-                pendingConfirmId = null
-                val sid = NickLink.session
-                val b = base
-                if (b != null) {
-                    note("approved")
-                    io.execute { runCatching { AgentHttp.approve(b, sid, pending, true) } }
-                }
-                speak("Okay.")
-                return
-            }
-            if (isNo(text)) {
-                pendingConfirmId = null
-                val sid = NickLink.session
-                val b = base
-                if (b != null) {
-                    note("refused")
-                    io.execute { runCatching { AgentHttp.approve(b, sid, pending, false) } }
-                }
-                speak("Cancelled.")
-                return
-            }
-            speak("Say yes or no.")
-            main.postDelayed({ resume() }, 400)
+            answerPending(pending, text)
+            return
+        }
+
+        // The wake word is what separates an assistant from a microphone in the
+        // room. Once awake it stays awake long enough for a follow-up sentence —
+        // "hey nick, open YouTube" then "play lofi" needs one greeting, not two.
+        val saidWake = hasWakeWord(text)
+        val awake = saidWake || System.currentTimeMillis() < awakeUntil || !NickPrefs.wakeRequired(this)
+        if (!awake) {
+            resume()
+            return
+        }
+
+        val command = withoutWakeWord(text)
+        if (saidWake) awakeUntil = System.currentTimeMillis() + AWAKE_MS
+        if (command.isBlank()) {
+            // just the name: answer it, and stay listening for the sentence
+            note("listening")
+            speak(if (Voice.detect(text) == "en-IN") "Yes?" else "చెప్పండి")
+            main.postDelayed({ resume() }, 500)
             return
         }
 
@@ -266,7 +292,32 @@ class VoiceService : Service() {
             resume()
             return
         }
-        run(text)
+        run(command)
+    }
+
+    /** "yes" or "no" for the action the safety gate is holding. */
+    private fun answerPending(id: String, text: String) {
+        val b = base
+        if (isYes(text)) {
+            pendingConfirmId = null
+            if (b != null) {
+                note("approved")
+                io.execute { runCatching { AgentHttp.approve(b, NickLink.session, id, true) } }
+            }
+            speak("Okay.")
+            return
+        }
+        if (isNo(text)) {
+            pendingConfirmId = null
+            if (b != null) {
+                note("refused")
+                io.execute { runCatching { AgentHttp.approve(b, NickLink.session, id, false) } }
+            }
+            speak("Cancelled.")
+            return
+        }
+        speak("Say yes or no.")
+        main.postDelayed({ resume() }, 400)
     }
 
     private fun run(goal: String) {

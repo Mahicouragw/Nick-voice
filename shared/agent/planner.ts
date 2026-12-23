@@ -56,16 +56,24 @@ export interface Planner {
 
 /* ------------------------------------------------------------------ offline */
 
+/**
+ * What to say when the request is understood by nobody.
+ *
+ * It used to end with "add a free Gemini or Groq key" — which is a sentence about
+ * the deployment, shown to a person who asked for a song. The list is the whole
+ * help: things that work, in the words the person would use.
+ */
 const HELP = [
-  'I can do these without any API key:',
+  'Things you can ask for right now:',
   '• "open Instagram"',
   '• "post the latest photo to Instagram with the caption \'sunset\'"',
-  '• "upload VID_1180 to YouTube titled My clip, unlisted"',
   '• "play lo-fi beats on YouTube"',
+  '• "call 98765 43210"',
+  '• "whatsapp 919876543210 saying I am late"',
+  '• "draft mail to a@b.com about dinner"',
+  '• "play lofi on spotify"',
   '• "take a selfie"',
-  '• "browse example.com"',
-  '• "play tic tac toe"',
-  'Add a free Gemini or Groq key in Settings and I can improvise the rest.',
+  '• "scroll down" / "go back" / "tap Search"',
 ].join('\n');
 
 export class OfflinePlanner implements Planner {
@@ -125,7 +133,7 @@ export class OfflinePlanner implements Planner {
     }
 
     return {
-      say: `I don't have a recipe for that yet, and no model key is configured.\n${HELP}`,
+      say: `I'm not sure how to do that one yet.\n${HELP}`,
       source: 'none',
       steps: [],
     };
