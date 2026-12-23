@@ -18,6 +18,15 @@ export interface ProviderConfig {
   apiKey: string;
   model: string;
   vision: boolean;
+  /**
+   * Models that can *see*, tried in order when a picture has to be described.
+   *
+   * The chat model is chosen for speed and for text, and a text model rejects an
+   * image with a 400 that says nothing useful to a person. So a picture takes its
+   * own path through the same key: the first model here that accepts it is the
+   * one that describes it, and it is remembered.
+   */
+  visionModel?: string[];
   signup: string;
   free: string;
 }
@@ -56,9 +65,22 @@ export function allProviders(env: Record<string, string | undefined> = process.e
       baseUrl: 'https://api.groq.com/openai/v1',
       apiKey: env.GROQ_API_KEY,
       model: env.GROQ_MODEL || 'llama-3.3-70b-versatile',
-      vision: false,
+      vision: true,
+      // Llama 4 Scout and Maverick see; the 3.2 vision previews still answer on
+      // keys that had them enabled before Groq retired the name, so they stay as
+      // later candidates instead of being deleted wholesale
+      visionModel: (env.GROQ_VISION_MODEL || '')
+        .split(',')
+        .map((m) => m.trim())
+        .filter(Boolean)
+        .concat([
+          'meta-llama/llama-4-scout-17b-16e-instruct',
+          'meta-llama/llama-4-maverick-17b-128e-instruct',
+          'llama-3.2-11b-vision-preview',
+          'llama-3.2-90b-vision-preview',
+        ]),
       signup: 'https://console.groq.com/keys',
-      free: 'free requests per day, very low latency',
+      free: 'free requests per day, very low latency, and Llama 4 sees',
     });
   }
   if (env.OPENROUTER_API_KEY) {
@@ -68,9 +90,18 @@ export function allProviders(env: Record<string, string | undefined> = process.e
       baseUrl: 'https://openrouter.ai/api/v1',
       apiKey: env.OPENROUTER_API_KEY,
       model: env.OPENROUTER_MODEL || 'meta-llama/llama-3.3-70b-instruct:free',
-      vision: false,
+      vision: true,
+      visionModel: (env.OPENROUTER_VISION_MODEL || '')
+        .split(',')
+        .map((m) => m.trim())
+        .filter(Boolean)
+        .concat([
+          'google/gemma-3-27b-it:free',
+          'qwen/qwen2.5-vl-72b-instruct:free',
+          'meta-llama/llama-3.2-11b-vision-instruct:free',
+        ]),
       signup: 'https://openrouter.ai/keys',
-      free: 'models with :free suffix cost nothing',
+      free: 'models with :free suffix cost nothing, several of them see',
     });
   }
   if (env.OLLAMA_BASE_URL) {
@@ -80,7 +111,9 @@ export function allProviders(env: Record<string, string | undefined> = process.e
       baseUrl: `${trim(env.OLLAMA_BASE_URL)}/v1`,
       apiKey: env.OLLAMA_API_KEY || 'ollama',
       model: env.OLLAMA_MODEL || 'qwen2.5:7b',
-      vision: false,
+      // only if this machine pulled a model with eyes; the name comes from env
+      vision: !!env.OLLAMA_VISION_MODEL,
+      visionModel: env.OLLAMA_VISION_MODEL ? [env.OLLAMA_VISION_MODEL] : [],
       signup: 'https://ollama.com/download',
       free: 'runs offline, nothing leaves the machine',
     });
@@ -264,7 +297,7 @@ export async function describeAny(
   const seeing = ordered(providers.filter((p) => p.vision));
   if (!seeing.length) {
     throw new LlmError(
-      'Nothing configured can see a picture. Add a free Gemini key — Groq, OpenRouter free Llama and Ollama are text-only here.',
+      'Nothing configured can see a picture. A free Groq key (Llama 4), a free OpenRouter vision model, a Gemini key or a local Ollama vision model all work — Groq is the fastest of them.',
     );
   }
   const failures: string[] = [];
@@ -402,24 +435,62 @@ async function requestOnce(
   throw new LlmError(`${cfg.label} returned no text`);
 }
 
-/** Describe an image (a webcam frame, a screen grab) with a vision model. */
+/** The vision model that answered last, so the next picture skips the search. */
+const seeingModel = new Map<string, string>();
+
+/** Models to try for a picture, best first: what worked, then the candidates. */
+function visionCandidates(cfg: ProviderConfig): string[] {
+  const remembered = seeingModel.get(cfg.id);
+  const list = [remembered, ...(cfg.visionModel ?? []), modelFor(cfg)];
+  return [...new Set(list.filter((m): m is string => !!m))];
+}
+
+/** A 400 that means "this model has no eyes", not "the request is wrong". */
+export function isVisionProblem(message: string): boolean {
+  const m = message.toLowerCase();
+  return [
+    'does not support image',
+    'image input',
+    'no vision',
+    'not support vision',
+    'vision is not',
+    'invalid content type',
+    'unsupported content',
+    'content must be',
+  ].some((needle) => m.includes(needle));
+}
+
+/** Describe an image (a camera frame, a screen grab) with a model that can see. */
 export async function describeImage(
   cfg: ProviderConfig,
   dataUrl: string,
   prompt: string,
 ): Promise<string> {
-  if (!cfg.vision) throw new LlmError(`${cfg.label} has no vision on this model`);
-  return chatWith(
-    cfg,
-    [
-      {
-        role: 'user',
-        content: [
-          { type: 'text', text: prompt },
-          { type: 'image_url', image_url: { url: dataUrl } },
-        ],
-      },
-    ],
-    { maxTokens: 400 },
-  );
+  const candidates = cfg.vision ? visionCandidates(cfg) : [];
+  if (!candidates.length) throw new LlmError(`${cfg.label} cannot see on any model it offers`);
+
+  const messages: Msg[] = [
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: prompt },
+        { type: 'image_url', image_url: { url: dataUrl } },
+      ],
+    },
+  ];
+
+  const failures: string[] = [];
+  for (const model of candidates) {
+    try {
+      const text = await requestOnce(cfg, model, messages, { maxTokens: 400 });
+      seeingModel.set(cfg.id, model);
+      return text;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      failures.push(`${model}: ${message.slice(0, 120)}`);
+      // a wrong model name is a reason to try the next one; a dead key is not
+      if (!isModelProblem(message) && !isVisionProblem(message)) throw err;
+    }
+  }
+  throw new LlmError(`${cfg.label} could not describe the picture — ${failures.join(' · ')}`);
 }

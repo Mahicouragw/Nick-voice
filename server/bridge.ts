@@ -134,6 +134,15 @@ export interface BridgeHub {
   /** how many phones are connected right now, for the UI banner */
   count(): number;
   label(): string | null;
+  /**
+   * Any attached phone, whatever its session id.
+   *
+   * A person has one phone. When the browser session and the phone disagree about
+   * which id they are, driving the simulator while the phone sits right there is
+   * the worst possible answer — it looks exactly like "I told it to open YouTube
+   * and it did nothing".
+   */
+  first(): BridgeDevice | null;
 }
 
 export interface HubOptions {
@@ -255,6 +264,13 @@ export function createBridgeHub(token?: string, opts: HubOptions = {}): BridgeHu
           });
         });
       });
+    },
+    first() {
+      for (const device of devices.values()) {
+        const ws = (device as any).ws;
+        if (!ws || ws.readyState === 1) return device;
+      }
+      return null;
     },
     deviceFor(sessionId) {
       const d = devices.get(sessionId);

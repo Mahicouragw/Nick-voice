@@ -802,3 +802,73 @@ test('the HTTP bridge is a real device: an action reaches the phone and the repl
   assert.equal(result.ok, true);
   assert.equal(result.note, 'opened Settings');
 });
+
+/**
+ * A picture takes its own road through the same key.
+ *
+ * The chat model is picked for speed and text; asking it to look returns a 400
+ * that means nothing to the person holding the phone. Groq and OpenRouter both
+ * have free models that see, so the picture goes to those instead — and a model
+ * name the key has retired is a reason to try the next one, never to give up.
+ */
+test('a text-only model hands the picture to a vision model on the same key', async () => {
+  const { describeImage } = await import('../server/llm.ts');
+  const realFetch = globalThis.fetch;
+  const asked: string[] = [];
+
+  globalThis.fetch = (async (_url: unknown, init: any) => {
+    const body = JSON.parse(init.body);
+    asked.push(body.model);
+    if (body.model === 'llama-4-scout') {
+      return new Response(JSON.stringify({ error: { message: 'The model `llama-4-scout` does not exist' } }), {
+        status: 404,
+      });
+    }
+    if (body.model === 'llama-3.3-70b') {
+      return new Response(JSON.stringify({ error: { message: 'This model does not support image input' } }), {
+        status: 400,
+      });
+    }
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'a phone showing WhatsApp' } }] }), {
+      status: 200,
+    });
+  }) as never;
+
+  try {
+    const cfg = {
+      id: 'groq-vision-test',
+      label: 'Groq',
+      baseUrl: 'https://g.test/v1',
+      apiKey: 'k',
+      model: 'llama-3.3-70b',
+      vision: true,
+      visionModel: ['llama-4-scout', 'gemma-3-27b'],
+      signup: '',
+      free: '',
+    };
+    const text = await describeImage(cfg as never, 'data:image/jpeg;base64,AAAA', 'what is on this screen?');
+    assert.equal(text, 'a phone showing WhatsApp');
+    assert.deepEqual(asked, ['llama-4-scout', 'gemma-3-27b'], 'a retired name costs one request, not the picture');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+/**
+ * One phone, and the person is talking to it.
+ *
+ * The browser session and the phone can end up with different ids — a refresh, a
+ * second tab, a phone that reconnects while the page was asleep. Driving the
+ * simulator in that moment is indistinguishable from "I said open YouTube and
+ * nothing happened", so a single attached phone wins.
+ */
+test('a single attached phone is the device, even from a session that never saw it', async () => {
+  const { createBridgeHub } = await import('../server/bridge.ts');
+  const hub = createBridgeHub(undefined, { activeSession: () => 'browser-session' });
+  assert.equal(hub.first(), null, 'nothing attached yet');
+
+  hub.http.push('phone-session', [{ type: 'hello', protocol: 1, device: 'Pixel 8' }]);
+  assert.equal(hub.count(), 1);
+  assert.equal(hub.first()?.label, 'Pixel 8', 'the only phone is findable without knowing its id');
+  assert.equal(hub.deviceFor('browser-session'), null, 'and it is still not pretending to be that session');
+});
