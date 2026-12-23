@@ -125,3 +125,40 @@ object AgentHttp {
         }
     }
 }
+
+/**
+ * One line, on the screen the person opens on purpose: does the server see a model,
+ * which one, and how old is the deploy.
+ *
+ * "I pasted the key in Render and it still says no key" is answered by these three
+ * facts and by nothing else — and none of them are guesses.
+ */
+fun modelLine(base: String): String {
+    return try {
+        val client = OkHttpClient.Builder()
+            .connectTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        client.newCall(Request.Builder().url("$base/api/health").build()).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful || body.isBlank()) return "unknown (HTTP ${response.code})"
+            val obj = org.json.JSONObject(body)
+            val state = obj.optString("model", "?")
+            val ids = obj.optJSONArray("providers")
+            val names = buildList { if (ids != null) for (i in 0 until ids.length()) add(ids.getString(i)) }
+            val commit = obj.optString("commit", "")
+            val built = if (commit.isBlank()) "" else " · build $commit"
+            val err = obj.optString("modelError", "")
+            val why = when (err) {
+                "auth" -> " · the key was REJECTED (fix or replace it)"
+                "quota" -> " · the key is out of free quota today"
+                "model" -> " · the model name is retired on this key"
+                else -> ""
+            }
+            if (state == "online") "online (${names.joinToString(", ")})$built$why"
+            else "basic — this server sees NO key$built. Paste GROQ_API_KEY in Render → Environment, then Manual Deploy"
+        }
+    } catch (e: Exception) {
+        "${e.javaClass.simpleName}: ${e.message ?: "no answer"}"
+    }
+}

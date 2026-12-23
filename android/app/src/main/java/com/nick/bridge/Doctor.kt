@@ -49,6 +49,8 @@ object Doctor {
             .build()
 
         log("1/3 health: " + http(client, "$base/api/health"))
+        // "I pasted the key and it still says no key": this single line answers it
+        log("model: " + model(client, base))
 
         val token = http(client, "$base/api/bridge/token")
         log("2/3 bridge token: $token" + when {
@@ -59,6 +61,34 @@ object Doctor {
         })
 
         log("3/3 socket: " + socket(ctx, base))
+    }
+
+    /**
+     * Does the server see a model, which one, and how old is the deploy?
+     *
+     * These three facts decide the question the app keeps being asked. They are
+     * printed here, on a screen opened on purpose, and nowhere else — a person using
+     * the phone never meets them.
+     */
+    private fun model(client: OkHttpClient, base: String): String {
+        return try {
+            client.newCall(Request.Builder().url("$base/api/health").build()).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful || body.isBlank()) return "unknown (HTTP ${response.code})"
+                val obj = org.json.JSONObject(body)
+                val state = obj.optString("model", "?")
+                val ids = obj.optJSONArray("providers")
+                val names = buildList {
+                    if (ids != null) for (i in 0 until ids.length()) add(ids.getString(i))
+                }
+                val commit = obj.optString("commit", "")
+                val built = if (commit.isBlank()) "" else " · build ${commit}"
+                if (state == "online") "online (${names.joinToString(", ")})$built — the server has a key"
+                else "basic — the server sees NO key$built. Paste GROQ_API_KEY in Render → Environment, then Manual Deploy"
+            }
+        } catch (e: Exception) {
+            "${e.javaClass.simpleName}: ${e.message ?: "no answer"}"
+        }
     }
 
     private fun http(client: OkHttpClient, url: String): String {
