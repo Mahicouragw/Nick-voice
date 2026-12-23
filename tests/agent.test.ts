@@ -872,3 +872,38 @@ test('a single attached phone is the device, even from a session that never saw 
   assert.equal(hub.first()?.label, 'Pixel 8', 'the only phone is findable without knowing its id');
   assert.equal(hub.deviceFor('browser-session'), null, 'and it is still not pretending to be that session');
 });
+
+/**
+ * The commands a person actually says, resolved with no model at all.
+ *
+ * "call my number", "whatsapp <number> saying I am late", "draft mail to …" are
+ * deterministic, so they must cost zero tokens and one step. And the word "play"
+ * belongs to every music player and video app — claiming it for the games recipe
+ * turned "play lofi on spotify" into a game of tic-tac-toe.
+ */
+test('call, whatsapp, mail and spotify resolve offline, and "play" is not a game', async () => {
+  const ctx = { media: [] } as never;
+
+  const call = matchRecipe('call 98765 43210', ctx);
+  assert.equal(call?.recipeId, 'phone.call');
+  assert.deepEqual(call?.steps[0], { verb: 'call', number: '9876543210' });
+
+  const wa = matchRecipe('whatsapp 919876543210 saying I am late', ctx);
+  assert.equal(wa?.recipeId, 'whatsapp.message');
+  assert.equal((wa!.steps[0] as { url: string }).url, 'https://wa.me/919876543210?text=I%20am%20late');
+
+  const draft = matchRecipe('draft mail to a@b.com about dinner saying see you at 8', ctx);
+  assert.equal(draft?.recipeId, 'gmail.draft');
+  assert.equal((draft!.steps[0] as { url: string }).url, 'mailto:a@b.com?subject=dinner&body=see%20you%20at%208');
+
+  assert.equal(matchRecipe('play lofi on spotify', ctx)?.recipeId, 'spotify.search');
+  assert.equal(matchRecipe('play tic tac toe', ctx)?.recipeId, 'games.ticTacToe');
+  assert.equal(matchRecipe('open youtube and play lofi beats', ctx)?.recipeId, 'youtube.play');
+
+  // a name has to become a package before the phone can open it
+  assert.equal(resolveApp('whatsapp')?.package, 'com.whatsapp');
+  assert.equal(resolveApp('open gmail')?.package, 'com.google.android.gm');
+  assert.equal(resolveApp('dial the phone')?.package, 'com.google.android.dialer');
+  assert.equal(resolveApp('spotify')?.package, 'com.spotify.music');
+  assert.equal(resolveApp('facebook')?.package, 'com.facebook.katana');
+});

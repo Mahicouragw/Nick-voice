@@ -226,6 +226,11 @@ class MainActivity : AppCompatActivity() {
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             wanted.add(Manifest.permission.POST_NOTIFICATIONS)
         }
+        // one tap here, and from then on "call <number>" places the call instead
+        // of opening the dialler with the number typed in it
+        if (checkSelfPermission(Manifest.permission.CALL_PHONE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            wanted.add(Manifest.permission.CALL_PHONE)
+        }
         if (wanted.isEmpty()) askForScreenShare() else permissions.launch(wanted.toTypedArray())
     }
 
