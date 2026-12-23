@@ -780,13 +780,13 @@ test('the HTTP bridge is a real device: an action reaches the phone and the repl
   assert.equal(device!.observe().title, 'Settings');
 
   const frame = hub.http.pull('bridge', 2000);
-  const running = device!.execute({ verb: 'open', target: 'com.android.settings' } as Action);
+  const running = device!.execute({ verb: 'open_app', app: 'com.android.settings' });
   const frames = await frame;
   assert.equal(frames.length, 1, 'exactly one action was queued');
 
   const action = JSON.parse(frames[0]) as { type: string; id: number; action: Action };
   assert.equal(action.type, 'action');
-  assert.equal(action.action.verb, 'open');
+  assert.equal(action.action.verb, 'open_app');
 
   hub.http.push('bridge', [
     {
