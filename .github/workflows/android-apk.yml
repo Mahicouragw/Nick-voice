@@ -138,8 +138,8 @@ jobs:
         working-directory: android
         run: |
           set -o pipefail
-          TASK=":app:assembleDebug"
-          if [ "${{ steps.key.outputs.signed }}" = "true" ]; then TASK=":app:assembleRelease"; fi
+          # always a release build: the artifact says "0.3.2", never "0.3.2-debug"
+          TASK=":app:assembleRelease"
           echo "gradle $TASK"
           gradle --no-daemon "$TASK" \
             -PappId="${{ github.event.inputs.app_id || 'com.nick.bridge6' }}" \
@@ -224,28 +224,28 @@ jobs:
           else
             BODY="No notes were written for this build."
           fi
-          if [ "$SIGNED" = "true" ]; then
-            BODY="$BODY
+          BODY="$BODY
 
-          **Signed with your existing key** — this installs over the app you already have."
-          else
-            BODY="$BODY
-
-          **Debug-signed test build.** Package \`$APP_ID\` — it updates the previous build of the same package. The debug key is cached across runs, so these install over each other."
-          fi
+          **One key, forever.** Signed with the key in the repository, so this installs over the previous build of \`$APP_ID\` — no uninstall."
           if [ -n "$BAKED" ]; then
             BODY="$BODY
 
           **Already paired.** This build has \`$BAKED\` baked in: nothing to paste."
           fi
-          PRERELEASE=""
-          [ "$SIGNED" = "true" ] || PRERELEASE="--prerelease"
-          gh release create "$TAG" "$APK" "$APK.sha256" $PRERELEASE \
-            --title "Nick Bridge $VN (build ${{ github.run_number }} · code $VC)" \
+          # The phone asks ONE URL for the version, and ONE URL for the bytes.
+          # /releases/latest only resolves for a full release, never a prerelease,
+          # which is why these are published as full releases from now on.
+          NOTES_JSON=$(printf '%s' "$BODY" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')
+          printf '{"code": %s, "name": "%s", "tag": "%s", "apk": "NickBridge.apk", "notes": %s}\n' \
+            "$VC" "$VN" "$TAG" "$NOTES_JSON" > /tmp/version.json
+          cat /tmp/version.json
+          cp "$APK" /tmp/NickBridge.apk
+          gh release create "$TAG" /tmp/NickBridge.apk "$APK.sha256" /tmp/version.json \
+            --title "Nick Bridge $VN (code $VC)" \
             --notes "$BODY" \
             --target "${{ github.sha }}"
           echo "### APK published" >> "$GITHUB_STEP_SUMMARY"
-          echo "https://github.com/${{ github.repository }}/releases/download/$TAG/$(basename "$APK")" >> "$GITHUB_STEP_SUMMARY"
+          echo "https://github.com/${{ github.repository }}/releases/latest/download/NickBridge.apk" >> "$GITHUB_STEP_SUMMARY"
           echo "$SHA"
 
       - uses: actions/upload-artifact@v4
@@ -254,5 +254,3 @@ jobs:
           path: |
             android/app/build/outputs/apk/release/*.apk
             android/app/build/outputs/apk/release/*.sha256
-            android/app/build/outputs/apk/debug/*.apk
-            android/app/build/outputs/apk/debug/*.sha256

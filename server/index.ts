@@ -551,6 +551,31 @@ app.get('/api/bridge/token', (req, res) => {
   });
 });
 
+/**
+ * The bridge over plain HTTP.
+ *
+ * Same JSON as the socket, in a POST body: the phone says what it has to say and
+ * waits up to a second for what the server has to say. This exists because a
+ * socket that never opens looks identical to a server that is not there, and one
+ * of those two is a lie. The app prefers the socket and falls back here, so
+ * "connecting forever" stops being a possible state.
+ */
+app.post('/api/bridge/http', async (req, res) => {
+  const body = (req.body ?? {}) as { session?: string; in?: unknown; wait?: number; token?: string };
+  const presented = String(body.token ?? req.get('x-nick-token') ?? '');
+  if (bridge.token && presented !== bridge.token) {
+    res.status(401).json({ ok: false, error: 'the bridge is locked — this build needs its token' });
+    return;
+  }
+  const sessionId = String(body.session ?? '') || liveSession || 'bridge';
+  const incoming = Array.isArray(body.in) ? body.in : [];
+  if (incoming.length) hub.http.push(sessionId, incoming);
+  // a phone with something to send must not wait for the server's turn
+  const wait = incoming.length ? 0 : Math.min(Math.max(Number(body.wait) || 15_000, 0), 25_000);
+  const out = await hub.http.pull(sessionId, wait);
+  res.json({ ok: true, session: sessionId, device: hub.deviceFor(sessionId)?.label ?? null, out });
+});
+
 /* ------------------------------------------------------------------- owner */
 
 /**

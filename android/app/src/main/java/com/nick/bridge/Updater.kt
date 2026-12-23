@@ -80,7 +80,51 @@ object Updater {
      * Blocking. Returns the newest release that is newer than what is installed,
      * or null when the phone is already current. Call it off the main thread.
      */
+    /**
+     * One URL, always the newest build: /releases/latest/download/…
+     *
+     * The GitHub API is rate limited per IP and answers with thirty releases that
+     * all have to be parsed and compared. Two small files on the *latest* release
+     * say the same thing and cannot go stale: `version.json` for the number,
+     * `NickBridge.apk` for the bytes. No tag to guess, no asset name to guess,
+     * no API key, no rate limit.
+     */
+    private val latestBase: String
+        get() = "https://github.com/${BuildConfig.GITHUB_REPO}/releases/latest/download"
+
     fun check(ctx: Context): Result<NickRelease?> = runCatching {
+        val newest = runCatching { checkLatest(ctx) }.getOrNull()
+        newest ?: checkApi(ctx)
+    }
+
+    /** version.json next to the APK: {"code":21,"name":"0.3.2","notes":"…"} */
+    private fun checkLatest(ctx: Context): NickRelease? {
+        val request = Request.Builder()
+            // the CDN in front of GitHub caches; a build published a minute ago
+            // must still be seen a minute later
+            .url("$latestBase/version.json?t=${System.currentTimeMillis()}")
+            .header("Cache-Control", "no-cache")
+            .header("User-Agent", "NickBridge/${BuildConfig.VERSION_NAME}")
+            .build()
+        val text = http.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) error("latest/version.json answered ${response.code}")
+            response.body?.string() ?: error("empty version.json")
+        }
+        val obj = JSONObject(text)
+        val code = obj.optInt("code", 0)
+        if (code <= installedCode(ctx)) return null
+        return NickRelease(
+            tag = obj.optString("tag", "latest"),
+            name = "Nick Bridge ${obj.optString("name", "")}".trim(),
+            notes = obj.optString("notes", ""),
+            versionCode = code,
+            versionName = obj.optString("name", ""),
+            apkUrl = "$latestBase/${obj.optString("apk", "NickBridge.apk")}",
+            size = 0,
+        )
+    }
+
+    private fun checkApi(ctx: Context): NickRelease? {
         val request = Request.Builder()
             .url("https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases?per_page=30")
             .header("Accept", "application/vnd.github+json")
@@ -112,7 +156,7 @@ object Updater {
             val assets = item.optJSONArray("assets") ?: continue
             for (j in 0 until assets.length()) {
                 val asset = assets.getJSONObject(j)
-                if (asset.optString("name") == "app-debug.apk") {
+                if (asset.optString("name") in setOf("NickBridge.apk", "app-debug.apk")) {
                     url = asset.optString("browser_download_url")
                     size = asset.optLong("size")
                 }
@@ -131,7 +175,7 @@ object Updater {
             val best = newest
             if (best == null || code > best.versionCode) newest = candidate
         }
-        newest
+        return newest
     }
 
     /**

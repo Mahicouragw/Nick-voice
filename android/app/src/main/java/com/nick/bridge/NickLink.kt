@@ -17,6 +17,8 @@ import android.content.Context
 object NickLink {
     @Volatile private var client: NickClient? = null
     @Volatile private var state: String = "offline"
+    /** when the client being started was created, so a resume cannot restart it */
+    @Volatile private var startedAt: Long = 0L
 
     /** The session this phone is the device of, as told by the server's welcome. */
     @Volatile var session: String? = null
@@ -47,7 +49,18 @@ object NickLink {
     /** Connect (or reconnect) using the URL saved on this device. */
     fun start(ctx: Context): Boolean {
         if (NickPrefs.url(ctx) == null) return false
-        if (client != null) return true
+        // a client that exists but is not connected is not "already started" —
+        // that early return was how a dead link stayed dead until a restart
+        val existing = client
+        if (existing != null) {
+            if (existing.isConnected()) return true
+            // still on its way in? leave it alone: onStart() runs on every resume,
+            // and tearing down a handshake that is going well is its own bug
+            val inFlight = state.startsWith("connecting") && System.currentTimeMillis() - startedAt < 40_000
+            if (inFlight) return true
+            runCatching { existing.disconnect() }
+            client = null
+        }
         set("connecting")
         tickFrom(System.currentTimeMillis())
         // resolving may hit the network (asking an unlocked server for its token),
@@ -73,6 +86,7 @@ object NickLink {
 
             val c = NickClient(url) { s -> set(s) }
             client = c
+            startedAt = System.currentTimeMillis()
             c.connect()
         }.start()
         return true

@@ -104,8 +104,31 @@ export class BridgeDevice implements Device {
   }
 }
 
+/**
+ * The same conversation over plain HTTP.
+ *
+ * A WebSocket is the right transport and it is the one this app prefers — but it
+ * is also the one that quietly dies in the middle: a network that mangles the
+ * Upgrade header, a proxy with a short idle limit, a phone that started the
+ * handshake while the free-tier host was still waking up. The socket then sits in
+ * "connecting" forever, which is indistinguishable from a broken server and is
+ * exactly what a person then reports.
+ *
+ * So the identical JSON travels in a POST body as a fallback: the phone sends
+ * what it has to say and waits up to a second for what the server has to say.
+ * Same messages, same handler, no library, nothing to configure.
+ */
+export interface HttpChannel {
+  /** device → server: frames the phone is handing over right now */
+  push(sessionId: string, frames: unknown[]): void;
+  /** server → device: frames waiting for this phone, after up to `waitMs` */
+  pull(sessionId: string, waitMs: number): Promise<string[]>;
+}
+
 export interface BridgeHub {
   attach(server: Server): void;
+  /** the HTTP fallback, for a phone that cannot keep a socket open */
+  http: HttpChannel;
   deviceFor(sessionId: string): BridgeDevice | null;
   onAttach(fn: (sessionId: string, device: BridgeDevice) => void): void;
   /** how many phones are connected right now, for the UI banner */
@@ -130,7 +153,68 @@ export function createBridgeHub(token?: string, opts: HubOptions = {}): BridgeHu
   const listeners: ((sessionId: string, device: BridgeDevice) => void)[] = [];
   const wss = new WebSocketServer({ noServer: true });
 
+  /* --------------------------------------------------------- HTTP fallback */
+
+  interface Chan {
+    out: string[];
+    waiter: (() => void) | null;
+    device: BridgeDevice;
+  }
+  const chans = new Map<string, Chan>();
+
+  /**
+   * A device whose "socket" is a queue. BridgeDevice only ever calls
+   * readyState/send, so three lines are enough to make it a legitimate device:
+   * every recipe, safety gate and session sees no difference.
+   */
+  const channel = (sessionId: string): Chan => {
+    const existing = chans.get(sessionId);
+    if (existing) return existing;
+    const box: Chan = { out: [], waiter: null, device: null as unknown as BridgeDevice };
+    const shim = {
+      readyState: 1,
+      OPEN: 1,
+      send: (raw: string) => {
+        box.out.push(raw);
+        const wake = box.waiter;
+        box.waiter = null;
+        wake?.();
+      },
+    } as unknown as WebSocket;
+    box.device = new BridgeDevice(shim, 'android (http)');
+    chans.set(sessionId, box);
+    devices.set(sessionId, box.device);
+    for (const fn of listeners) fn(sessionId, box.device);
+    return box;
+  };
+
+  const http: HttpChannel = {
+    push(sessionId, frames) {
+      const c = channel(sessionId);
+      for (const frame of frames) c.device.onMessage(typeof frame === 'string' ? frame : JSON.stringify(frame));
+    },
+    async pull(sessionId, waitMs) {
+      const c = channel(sessionId);
+      if (!c.out.length) {
+        await new Promise<void>((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            c.waiter = null;
+            clearTimeout(timer);
+            resolve();
+          };
+          c.waiter = finish;
+          const timer = setTimeout(finish, waitMs);
+        });
+      }
+      return c.out.splice(0);
+    },
+  };
+
   return {
+    http,
     count: () => devices.size,
     label: () => [...devices.values()][0]?.label ?? null,
     attach(server) {
@@ -153,6 +237,8 @@ export function createBridgeHub(token?: string, opts: HubOptions = {}): BridgeHu
         // always claim the live session: with an open bridge there is no token,
         // and a phone that lands on a session id nobody owns is useless
         const sessionId = url.searchParams.get('session') ?? opts.activeSession?.() ?? 'bridge';
+        // a real socket wins: the queue existed only because none was open
+        chans.delete(sessionId);
         wss.handleUpgrade(req, socket, head, (ws) => {
           const device = new BridgeDevice(ws, 'android');
           devices.set(sessionId, device);
