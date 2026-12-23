@@ -78,13 +78,14 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            if (hasSigning) signingConfig = signingConfigs.getByName("release")
+            // the real key when it exists, the repo key otherwise: either way a
+            // *release* build, so nothing on the phone says "debug"
+            signingConfig = signingConfigs.getByName(if (hasSigning) "release" else "sideload")
         }
         debug {
             // same key for every build, from the repo — this is what makes an
             // in-place update possible at all
             signingConfig = signingConfigs.getByName("sideload")
-            versionNameSuffix = "-debug"
         }
     }
 

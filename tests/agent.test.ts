@@ -757,3 +757,48 @@ test('a dead provider does not hide a working one', async () => {
     globalThis.fetch = realFetch;
   }
 });
+
+/**
+ * The HTTP fallback is not a second protocol.
+ *
+ * A phone whose socket never opens still has to be a device: the same hello, the
+ * same action frames, the same result. This drives that path end to end, because
+ * "connecting forever" was the bug that a person actually reported.
+ */
+test('the HTTP bridge is a real device: an action reaches the phone and the reply comes back', async () => {
+  const { createBridgeHub } = await import('../server/bridge.ts');
+  const hub = createBridgeHub(undefined, { activeSession: () => 'bridge' });
+
+  hub.http.push('bridge', [
+    { type: 'hello', protocol: 1, device: 'test phone' },
+    { type: 'screen', screen: { app: 'com.android.settings', route: 'settings', title: 'Settings', nodes: [] } },
+  ]);
+
+  const device = hub.deviceFor('bridge');
+  assert.ok(device, 'the phone that polls is the session device');
+  assert.equal(device!.label, 'test phone');
+  assert.equal(device!.observe().title, 'Settings');
+
+  const frame = hub.http.pull('bridge', 2000);
+  const running = device!.execute({ verb: 'open_app', app: 'com.android.settings' });
+  const frames = await frame;
+  assert.equal(frames.length, 1, 'exactly one action was queued');
+
+  const action = JSON.parse(frames[0]) as { type: string; id: number; action: Action };
+  assert.equal(action.type, 'action');
+  assert.equal(action.action.verb, 'open_app');
+
+  hub.http.push('bridge', [
+    {
+      type: 'result',
+      id: action.id,
+      ok: true,
+      note: 'opened Settings',
+      screen: { app: 'com.android.settings', route: 'settings', title: 'Settings', nodes: [] },
+    },
+  ]);
+
+  const result = await running;
+  assert.equal(result.ok, true);
+  assert.equal(result.note, 'opened Settings');
+});
