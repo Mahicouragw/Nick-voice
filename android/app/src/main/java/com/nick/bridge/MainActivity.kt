@@ -32,6 +32,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var urlField: EditText
     private lateinit var whyLine: TextView
     private lateinit var connectButton: Button
+    /** the always-listen toggle, so onStart can tell the truth about the service */
+    private var alwaysButton: Button? = null
 
     private val permissions = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -114,6 +116,9 @@ class MainActivity : AppCompatActivity() {
         val bSettings = Button(this).apply { text = "Settings & updates" }
         val bDisconnect = Button(this).apply { text = "Disconnect" }
         val bWhy = Button(this).apply { text = "Why is it not connecting?" }
+        // the difference between an app and an assistant: it keeps listening while
+        // you are in another app
+        val bAlways = Button(this).apply { text = "👂 Always listen (works in any app)" }
         val bChange = Button(this).apply { text = "Change server" }
 
         connectButton.setOnClickListener {
@@ -142,6 +147,29 @@ class MainActivity : AppCompatActivity() {
         }
 
         bTalk.setOnClickListener { startActivity(Intent(this, TalkActivity::class.java)) }
+
+        alwaysButton = bAlways
+        bAlways.setOnClickListener {
+            if (VoiceService.running) {
+                VoiceService.stop(this)
+                bAlways.text = "👂 Always listen (works in any app)"
+                toast("Stopped listening")
+                return@setOnClickListener
+            }
+            if (NickPrefs.url(this) == null) {
+                toast("Press Connect first")
+                return@setOnClickListener
+            }
+            // the microphone is the one permission this needs, and it is asked
+            // once, at the moment it is used — not on install
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                return@setOnClickListener
+            }
+            VoiceService.start(this)
+            bAlways.text = "⏹ Stop listening"
+            toast("Listening — say “stop” or use the notification")
+        }
         bSettings.setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
 
         // the crash that made people stop trusting this app
@@ -176,7 +204,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(whyLine)
         root.addView(whereLine)
         root.addView(urlField)
-        listOf(connectButton, bWhy, bTalk, bConsole, bSettings, bDisconnect, bChange).forEach { root.addView(it) }
+        listOf(connectButton, bWhy, bAlways, bTalk, bConsole, bSettings, bDisconnect, bChange).forEach { root.addView(it) }
         setContentView(root)
 
         root.addView(
@@ -203,6 +231,9 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         NickLink.watch(onState)
+        // the service can stop itself ("stop" was spoken, permission revoked):
+        // a button that lies about the microphone is worse than no button
+        runCatching { alwaysButton?.text = if (VoiceService.running) "⏹ Stop listening" else "👂 Always listen (works in any app)" }
         if (NickPrefs.url(this) != null) NickLink.start(this)
         // screen capture re-arms itself when a consent from this run is known
         if (!ScreenCaptureService.isRunning() && ScreenCaptureService.hasConsent()) {

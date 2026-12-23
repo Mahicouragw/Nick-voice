@@ -1,0 +1,413 @@
+package com.nick.bridge
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import org.json.JSONObject
+import java.util.Locale
+import java.util.concurrent.Executors
+
+/**
+ * Always listening — the part that was a promise and not a feature.
+ *
+ * Everything so far needed this screen open. The point of an assistant that drives
+ * a phone is that it works while you are *in* another app: you say "open YouTube
+ * and play lofi" while looking at a chat, and the phone does it.
+ *
+ * Android forbids a microphone that is not a foreground service, so this is one —
+ * visible in the shade, with a Stop button, started from a button in the app and
+ * stopped by saying "stop" or by the notification. That is the whole permission
+ * model: no hidden listening, nothing that starts itself.
+ *
+ * The conversation is the same one TalkActivity runs — /api/run, NDJSON, the phone
+ * as the device — so nothing here is a second implementation of the agent. What is
+ * different is the mouth and ears: the answer is spoken, and the next sentence is
+ * heard without a tap.
+ */
+class VoiceService : Service() {
+
+    companion object {
+        const val ACTION_STOP = "com.nick.bridge.voice.STOP"
+        private const val CHANNEL = "nick_voice"
+        private const val NOTIF = 4311
+
+        @Volatile var running = false
+            private set
+
+        /** What the notification says right now, so the shade is not a mystery. */
+        @Volatile var status: String = "starting"
+            private set
+
+        fun start(ctx: Context) {
+            val intent = Intent(ctx, VoiceService::class.java)
+            if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent) else ctx.startService(intent)
+        }
+
+        fun stop(ctx: Context) {
+            ctx.stopService(Intent(ctx, VoiceService::class.java))
+        }
+
+        /** "stop", "ఆపు", "रुको" — the kill switch, spoken. */
+        fun isStopPhrase(text: String): Boolean {
+            val t = text.lowercase(Locale.ROOT)
+            return Regex("\\b(stop|stop it|shut up|cancel|never mind|hang up)\\b").containsMatchIn(t) ||
+                t.contains("ఆపు") || t.contains("ఆపండి") || t.contains("రుకో") ||
+                t.contains("रुको") || t.contains("बंद करो") || t.contains("रद्द")
+        }
+
+        fun isYes(text: String): Boolean {
+            val t = text.lowercase(Locale.ROOT)
+            return Regex("\\b(yes|yeah|yep|ok|okay|do it|go ahead|sure|allow|approve)\\b").containsMatchIn(t) ||
+                t.contains("అవును") || t.contains("సరే") || t.contains("చెయ్") || t.contains("చేయి") ||
+                t.contains("हाँ") || t.contains("हां") || t.contains("ठीक")
+        }
+
+        fun isNo(text: String): Boolean {
+            val t = text.lowercase(Locale.ROOT)
+            return Regex("\\b(no|nope|don't|do not|cancel|stop|never)\\b").containsMatchIn(t) ||
+                t.contains("వద్దు") || t.contains("కాదు") || t.contains("నహీ") || t.contains("मत करो")
+        }
+    }
+
+    private val io = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+
+    private var recognizer: SpeechRecognizer? = null
+    private var tts: TextToSpeech? = null
+    private var base: String? = null
+
+    @Volatile private var keepListening = false
+    @Volatile private var busy = false
+    @Volatile private var speaking = false
+    @Volatile private var saidLang = "en-IN"
+
+    /** set when the agent is waiting for a spoken yes/no */
+    private var pendingConfirmId: String? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        running = true
+        base = NickPrefs.url(this)?.let { AgentHttp.base(it) }
+        startForeground(NOTIF, notification("Listening"))
+        NickLink.start(this)
+
+        tts = TextToSpeech(this) { code ->
+            if (code == TextToSpeech.SUCCESS) {
+                applyLanguage(Locale.getDefault())
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) { speaking = true }
+                    override fun onDone(utteranceId: String?) { speaking = false; resume() }
+                    @Deprecated("the platform still calls this one")
+                    override fun onError(utteranceId: String?) { speaking = false; resume() }
+                })
+            }
+        }
+
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            note("this phone has no speech recogniser")
+            stopSelf()
+            return
+        }
+        recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply { setRecognitionListener(listener) }
+        keepListening = true
+        listen()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        keepListening = true
+        listen()
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        running = false
+        keepListening = false
+        runCatching { recognizer?.destroy() }
+        recognizer = null
+        runCatching { tts?.stop(); tts?.shutdown() }
+        io.shutdownNow()
+        super.onDestroy()
+    }
+
+    /* ------------------------------------------------------------- the ears */
+
+    private fun listen() {
+        if (!keepListening || busy) return
+        val r = recognizer ?: return
+        note("listening")
+        runCatching { r.cancel(); r.startListening(intent()) }
+            .onFailure { note("microphone: ${it.message}") }
+    }
+
+    private fun resume() {
+        main.postDelayed({ if (keepListening && !busy && !speaking) listen() }, 250)
+    }
+
+    private fun intent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        val chosen = Voice.choice(this@VoiceService)
+        val tag = if (chosen == Voice.Choice.AUTO) Locale.getDefault().toLanguageTag() else chosen.tag
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, tag)
+        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
+    }
+
+    private val listener = object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) { note("listening") }
+        override fun onBeginningOfSpeech() {
+            // barge-in: a person talking has stopped listening to the answer
+            if (speaking) {
+                speaking = false
+                runCatching { tts?.stop() }
+            }
+        }
+        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onBufferReceived(buffer: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+        override fun onEvent(eventType: Int, params: Bundle?) {}
+
+        override fun onPartialResults(partialResults: Bundle?) {
+            val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+            if (!text.isNullOrBlank() && !busy) note("“$text”")
+        }
+
+        override fun onResults(results: Bundle?) {
+            val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.firstOrNull()?.trim().orEmpty()
+            if (text.isEmpty()) {
+                resume()
+                return
+            }
+            handle(text)
+        }
+
+        override fun onError(error: Int) {
+            when (error) {
+                SpeechRecognizer.ERROR_NO_MATCH,
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> resume()
+
+                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                    note("microphone permission is off — Settings → Access → Microphone")
+                    stopSelf()
+                }
+
+                SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> main.postDelayed({ resume() }, 3_000)
+                else -> resume()
+            }
+        }
+    }
+
+    /* ------------------------------------------------------------- thinking */
+
+    private fun handle(text: String) {
+        if (isStopPhrase(text)) {
+            speak("Stopping.")
+            stopSelf()
+            return
+        }
+
+        // a spoken yes is how a commit action gets approved without touching the
+        // phone — the confirmation the safety gate demands, in the form a person
+        // can give it while their hands are busy
+        val pending = pendingConfirmId
+        if (pending != null) {
+            if (isYes(text)) {
+                pendingConfirmId = null
+                val sid = NickLink.session
+                val b = base
+                if (b != null) {
+                    note("approved")
+                    io.execute { runCatching { AgentHttp.approve(b, sid, pending, true) } }
+                }
+                speak("Okay.")
+                return
+            }
+            if (isNo(text)) {
+                pendingConfirmId = null
+                val sid = NickLink.session
+                val b = base
+                if (b != null) {
+                    note("refused")
+                    io.execute { runCatching { AgentHttp.approve(b, sid, pending, false) } }
+                }
+                speak("Cancelled.")
+                return
+            }
+            speak("Say yes or no.")
+            main.postDelayed({ resume() }, 400)
+            return
+        }
+
+        if (busy) {
+            resume()
+            return
+        }
+        run(text)
+    }
+
+    private fun run(goal: String) {
+        val b = base ?: run {
+            speak("Set the server first, in Nick Bridge.")
+            return
+        }
+        if (NickLink.session.isNullOrBlank()) {
+            speak("The phone is not connected yet.")
+            NickLink.start(this)
+            main.postDelayed({ resume() }, 1_500)
+            return
+        }
+        busy = true
+        saidLang = Voice.tagFor(this, goal)
+        note("working: $goal")
+        runCatching { recognizer?.cancel() }
+
+        val sessionId = NickLink.session
+        io.execute {
+            AgentHttp.run(
+                base = b,
+                session = sessionId,
+                goal = goal,
+                onEvent = { event -> main.post { handleEvent(event) } },
+                onError = { message ->
+                    main.post {
+                        busy = false
+                        note(message.take(60))
+                        speak(message)
+                        resume()
+                    }
+                },
+            )
+            main.post {
+                if (busy) {
+                    busy = false
+                    resume()
+                }
+            }
+        }
+    }
+
+    private fun handleEvent(event: JSONObject) {
+        when (event.optString("type")) {
+            "assistant" -> {
+                val text = event.optString("text").trim()
+                if (text.isNotEmpty()) speak(text)
+            }
+
+            "confirm" -> {
+                val confirm = event.optJSONObject("confirm") ?: return
+                val id = confirm.optString("id")
+                if (id.isEmpty()) return
+                pendingConfirmId = id
+                val reason = confirm.optString("reason").ifBlank { confirm.optString("detail") }
+                speak("$reason Say yes or no.")
+            }
+
+            "error" -> {
+                val text = event.optString("text").trim()
+                if (text.isNotEmpty()) speak(text)
+            }
+
+            "done" -> {
+                busy = false
+                note("listening")
+                resume()
+            }
+        }
+    }
+
+    /* ------------------------------------------------------------- the mouth */
+
+    private fun speak(text: String) {
+        val said = Voice.speakable(text)
+        if (said.isEmpty()) return
+        applyLanguage(Locale.getDefault())
+        speaking = true
+        runCatching {
+            tts?.speak(said, TextToSpeech.QUEUE_FLUSH, null, "nick-" + System.currentTimeMillis())
+        }
+    }
+
+    private fun applyLanguage(fallback: Locale) {
+        val engine = tts ?: return
+        val wanted = Voice.localeFor(this, saidLang)
+        val available = runCatching { engine.isLanguageAvailable(wanted) }
+            .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+        runCatching { engine.language = if (available >= TextToSpeech.LANG_AVAILABLE) wanted else fallback }
+    }
+
+    /* ---------------------------------------------------------- notification */
+
+    private fun note(text: String) {
+        status = text
+        if (running) {
+            runCatching {
+                (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                    .notify(NOTIF, notification(text))
+            }
+        }
+    }
+
+    private fun notification(text: String): Notification {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(CHANNEL) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL, "Nick is listening", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "Shows while Nick can hear you. Nothing is recorded without a command."
+                    setShowBadge(false)
+                },
+            )
+        }
+
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, TalkActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val stop = PendingIntent.getService(
+            this, 1,
+            Intent(this, VoiceService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+        val builder = if (Build.VERSION.SDK_INT >= 26)
+            Notification.Builder(this, CHANNEL) else @Suppress("DEPRECATION") Notification.Builder(this)
+
+        return builder
+            .setContentTitle("Nick is listening")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setOngoing(true)
+            .setContentIntent(open)
+            .addAction(
+                Notification.Action.Builder(
+                    android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
+                    "Stop",
+                    stop,
+                ).build(),
+            )
+            .build()
+    }
+}
