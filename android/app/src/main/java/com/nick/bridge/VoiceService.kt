@@ -117,10 +117,30 @@ class VoiceService : Service() {
     @Volatile private var keepListening = false
     @Volatile private var busy = false
     @Volatile private var speaking = false
+
+    /**
+     * When speech should certainly be over, computed from how much there is to say.
+     *
+     * `speaking` used to be set before the engine had accepted anything, and only a
+     * callback could clear it. A phone with no voice data installed returns ERROR and
+     * never calls back — so `speaking` stayed true, `resume()` never ran, and the
+     * microphone was dead until the service was restarted. This is the deadline that
+     * makes that impossible: past it, the mouth is assumed shut and the ears reopen.
+     */
+    @Volatile private var speakingUntil = 0L
     @Volatile private var saidLang = "en-IN"
 
     /** set when the agent is waiting for a spoken yes/no */
     private var pendingConfirmId: String? = null
+
+    /**
+     * A confirmation has a life.
+     *
+     * Left open, "say yes or no" turns the next unrelated sentence — hours later — into
+     * a decision about a phone call. Sixty seconds is long enough to answer and short
+     * enough that nothing else can be caught by it.
+     */
+    private var pendingUntil = 0L
 
     /** until this moment, sentences need no wake word (set by saying it) */
     @Volatile private var awakeUntil = 0L
@@ -145,6 +165,13 @@ class VoiceService : Service() {
         override fun run() {
             if (!keepListening) return
             val quietFor = System.currentTimeMillis() - lastSign
+            if (speaking && System.currentTimeMillis() > speakingUntil) {
+                // the engine never finished, or never started: stop waiting on it
+                note("speech gave no answer — listening again")
+                runCatching { tts?.stop() }
+                speaking = false
+                resume()
+            }
             if (!busy && !speaking && quietFor > 20_000) {
                 note("restarting the microphone")
                 lastSign = System.currentTimeMillis()
@@ -167,7 +194,10 @@ class VoiceService : Service() {
             if (code == TextToSpeech.SUCCESS) {
                 applyLanguage(Locale.getDefault())
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) { speaking = true }
+                    override fun onStart(utteranceId: String?) {
+                        speaking = true
+                        speakingUntil = System.currentTimeMillis() + 15_000
+                    }
                     override fun onDone(utteranceId: String?) { speaking = false; resume() }
                     @Deprecated("the platform still calls this one")
                     override fun onError(utteranceId: String?) { speaking = false; resume() }
@@ -209,12 +239,22 @@ class VoiceService : Service() {
 
     /* ------------------------------------------------------------- the ears */
 
+    /**
+     * cancel() and startListening() in the same tick is ERROR_RECOGNIZER_BUSY on a lot
+     * of phones — the recogniser has not finished letting go of the last session. The
+     * start is posted one frame later, which is the difference between "it hears me"
+     * and "it hears me sometimes".
+     */
     private fun listen() {
         if (!keepListening || busy) return
         val r = recognizer ?: return
         note("listening")
-        runCatching { r.cancel(); r.startListening(intent()) }
-            .onFailure { note("microphone: ${it.message}") }
+        runCatching { r.cancel() }
+        main.postDelayed({
+            if (!keepListening || busy || speaking) return@postDelayed
+            runCatching { r.startListening(intent()) }
+                .onFailure { note("microphone: ${it.message}") }
+        }, 80)
     }
 
     private fun resume() {
@@ -336,9 +376,13 @@ class VoiceService : Service() {
         // phone — the confirmation the safety gate demands, in the form a person
         // can give it while their hands are busy
         val pending = pendingConfirmId
-        if (pending != null) {
+        if (pending != null && System.currentTimeMillis() < pendingUntil) {
             answerPending(pending, text)
             return
+        }
+        if (pending != null) {
+            // the question expired; this sentence is a new request
+            pendingConfirmId = null
         }
 
         // The wake word is what separates an assistant from a microphone in the
@@ -453,6 +497,7 @@ class VoiceService : Service() {
                 val id = confirm.optString("id")
                 if (id.isEmpty()) return
                 pendingConfirmId = id
+                pendingUntil = System.currentTimeMillis() + 60_000
                 val reason = confirm.optString("reason").ifBlank { confirm.optString("detail") }
                 speak("$reason Say yes or no.")
             }
@@ -478,9 +523,21 @@ class VoiceService : Service() {
         val said = Voice.speakable(text)
         if (said.isEmpty()) return
         applyLanguage(Locale.getDefault())
+        val engine = tts
+        if (engine == null) {
+            // no engine at all: say nothing and keep listening, rather than going deaf
+            resume()
+            return
+        }
         speaking = true
-        runCatching {
-            tts?.speak(said, TextToSpeech.QUEUE_FLUSH, null, "nick-" + System.currentTimeMillis())
+        // a generous deadline, scaled to the answer: ~120 ms per character plus a second
+        speakingUntil = System.currentTimeMillis() + 1_000 + said.length * 120L
+        val accepted = runCatching {
+            engine.speak(said, TextToSpeech.QUEUE_FLUSH, null, "nick-" + System.currentTimeMillis())
+        }.getOrDefault(TextToSpeech.ERROR)
+        if (accepted == TextToSpeech.ERROR) {
+            speaking = false
+            resume()
         }
     }
 

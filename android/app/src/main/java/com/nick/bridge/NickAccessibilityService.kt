@@ -105,6 +105,7 @@ class NickAccessibilityService : AccessibilityService() {
                 else false to "the screen did not move — this app may not accept a swipe here"
             }
             "scroll" -> scroll(action.optString("direction", "down"), action.optInt("amount", 0))
+            "torch" -> torch(action.optBoolean("on", true))
             "volume" -> volume(action.optString("direction", "up"))
             "media" -> media(action.optString("control", "toggle"))
             "global" -> global(action.optString("name", ""))
@@ -400,6 +401,29 @@ class NickAccessibilityService : AccessibilityService() {
             }
         } catch (e: SecurityException) {
             false to "this phone does not allow apps to change the volume"
+        }
+    }
+
+    /**
+     * The torch, which is the most-asked-for thing on a phone at night.
+     *
+     * CameraManager's torch needs the camera permission this app already asks for, and
+     * nothing else — no activity, no preview, no picture.
+     */
+    private fun torch(on: Boolean): Pair<Boolean, String> {
+        return try {
+            val manager = getSystemService(android.hardware.camera2.CameraManager::class.java)
+                ?: return false to "this phone has no torch"
+            val id = manager.cameraIdList.firstOrNull { camera ->
+                manager.getCameraCharacteristics(camera)
+                    .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: return false to "this phone has no flash"
+            manager.setTorchMode(id, on)
+            true to if (on) "torch on" else "torch off"
+        } catch (e: SecurityException) {
+            false to "camera permission is off — Settings → Access → Camera"
+        } catch (e: Exception) {
+            false to "the torch did not answer"
         }
     }
 
