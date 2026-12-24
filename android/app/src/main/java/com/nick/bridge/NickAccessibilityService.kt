@@ -162,10 +162,19 @@ class NickAccessibilityService : AccessibilityService() {
         for (i in 0 until n.childCount) n.getChild(i)?.let { collectByLabel(it, needle, role, out, budget) }
     }
 
+    /**
+     * The node under a point.
+     *
+     * Clickable first, because that is what a tap should land on — but if nothing
+     * clickable covers the point, any visible node with a real label will do: tapping it
+     * is still a tap at that point, and half the rows, labels and list items on Android
+     * are not marked clickable at all, they simply react to a touch.
+     */
     private fun nodeAt(n: AccessibilityNodeInfo, x: Int, y: Int): AccessibilityNodeInfo? {
         val r = Rect().also { n.getBoundsInScreen(it) }
         if (r.contains(x, y) && (n.isClickable || n.isEditable)) return n
         for (i in 0 until n.childCount) nodeAt(n.getChild(i) ?: continue, x, y)?.let { return it }
+        if (r.contains(x, y) && n.isVisibleToUser && labelOf(n).isNotBlank() && r.width() > 0 && r.height() > 0) return n
         return null
     }
 
@@ -174,8 +183,24 @@ class NickAccessibilityService : AccessibilityService() {
         return root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
     }
 
-    private fun labelOf(n: AccessibilityNodeInfo): String =
-        (n.contentDescription ?: n.text)?.toString() ?: ""
+    /**
+     * What a node is called.
+     *
+     * Both, not one: an icon button has a contentDescription and no text, a list row has
+     * text and no contentDescription, and a button with an icon often has "Search" as
+     * text and "Search button" as its description. Preferring one over the other meant
+     * that half the screen was invisible to "tap Search".
+     */
+    private fun labelOf(n: AccessibilityNodeInfo): String {
+        val description = n.contentDescription?.toString()?.trim().orEmpty()
+        val text = n.text?.toString()?.trim().orEmpty()
+        return when {
+            description.isEmpty() -> text
+            text.isEmpty() -> description
+            description.equals(text, ignoreCase = true) -> description
+            else -> "$description $text"
+        }
+    }
 
     /* -------------------------------------------------------------- gestures */
 

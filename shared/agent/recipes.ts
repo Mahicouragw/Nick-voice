@@ -505,8 +505,28 @@ export const RECIPES: Recipe[] = [
         [/\b(?:accessibility|screen\s*reader)\b/i, 'android.settings.ACCESSIBILITY_SETTINGS', 'accessibility'],
         [/\b(?:date|time\s+zone)\b/i, 'android.settings.DATE_SETTINGS', 'date and time'],
       ];
+      // "volume up" mentions sound, but it is a request to change the level, not to
+      // look at a settings page — the switches recipe owns those words
+      const changing =
+        /\b(?:volume|louder|quieter|mute|unmute|sound\s+(?:up|down|on|off))\b/i.test(text) &&
+        /\b(?:up|down|louder|quieter|mute|unmute|increase|decrease|raise|lower|full|max)\b/i.test(text);
+      if (changing) return null;
+
+      // "open notifications" is the shade itself, not the notification *settings* page —
+      // and "quick settings" is the panel, which this page list does not own
+      const shade = /\b(?:open|show|pull\s+down|see|check|clear|view)\b.{0,12}\bnotifications?\b/i.test(text);
+      if (shade) return null;
+
+      // closing something is not a settings page, whatever words are in it
+      if (/\b(?:close|quit|exit|dismiss)\b/i.test(text)) return null;
+
       const page = PAGES.find(([pattern]) => pattern.test(text));
-      const asked = /\bsettings?\b/i.test(text) || /\b(?:turn\s+on|turn\s+off|enable|disable|switch\s+on|switch\s+off)\b/i.test(text);
+      // "open wifi settings", "turn on bluetooth" — and also "battery", "brightness":
+      // one or two words that name a page are a request to see it, not a question
+      const asked =
+        /\bsettings?\b/i.test(text) ||
+        /\b(?:turn\s+on|turn\s+off|enable|disable|switch\s+on|switch\s+off)\b/i.test(text) ||
+        text.trim().split(/\s+/).length <= 5;
       if (!page || !asked) return null;
       return {
         // honest: an app cannot flip another app's switch, but it can put the switch
@@ -1106,6 +1126,72 @@ export const RECIPES: Recipe[] = [
           { verb: 'scroll', direction: 'up', amount: 0 },
           { verb: 'scroll', direction: 'up', amount: 0 },
           { verb: 'look' },
+        ],
+      };
+    },
+  },
+
+  {
+    id: 'follow.send',
+    title: 'Send what is on screen',
+    build: (text, ctx) => {
+      if (!/^(?:send(?:\s+it)?|send\s+the\s+(?:message|mail|email|text)|press\s+send|hit\s+send)[.!]?$/i.test(text.trim())) {
+        // Telugu and Hindi put the verb first or last; accept "send" anywhere as the
+        // only verb in a short sentence
+        if (!/^(?:పంపు|పంపండి|भेजो|भेज\s+दो|send\s+కరో)[.!]?$/i.test(text.trim())) return null;
+      }
+      const node = onScreen(ctx, /^(?:send|పంపు|भेजो|bejo|pampu)$/i) ?? onScreen(ctx, /send|పంపు|भेजो/i);
+      if (!node) return null;
+      return {
+        say: `Tapping \"${node.label}\".`,
+        source: 'recipe',
+        recipeId: 'follow.send',
+        steps: [{ verb: 'tap', target: { label: node.label } }, { verb: 'look' }],
+      };
+    },
+  },
+  {
+    id: 'contacts.find',
+    title: 'Find a person in contacts',
+    build: (text) => {
+      // a number is dialled directly; a *name* needs the contacts app, and this opens
+      // it with the name already typed rather than guessing which "Ravi" was meant
+      const m =
+        text.match(/\b(?:call|dial|phone)\s+(?:to\s+)?([\p{L}][\p{L} .'-]{1,40}?)\s*$/iu) ??
+        text.match(/\b(?:find|search)\s+(?:for\s+)?([\p{L}][\p{L} .'-]{1,40}?)\s+in\s+(?:my\s+)?contacts\b/iu);
+      if (!m) return null;
+      const name = m[1].trim();
+      if (!name || /^(?:me|now|back|later|again|the|a|an)$/i.test(name)) return null;
+      return {
+        say: `Opening contacts for ${name} — tap the number.`,
+        source: 'recipe',
+        recipeId: 'contacts.find',
+        steps: [
+          {
+            verb: 'intent',
+            action: 'android.intent.action.SEARCH',
+            data: 'content://com.android.contacts/contacts',
+            extras: { query: name },
+          },
+          { verb: 'wait', ms: 900 },
+          { verb: 'look', note: `contacts matching ${name}` },
+        ],
+      };
+    },
+  },
+  {
+    id: 'camera.video',
+    title: 'Open the video camera',
+    build: (text) => {
+      if (!/\b(?:record|shoot|make)\s+(?:a\s+)?(?:video|movie|clip)\b/i.test(text) && !/\bvideo\s+record\b/i.test(text)) return null;
+      return {
+        say: 'Video camera — it starts when you press record.',
+        source: 'recipe',
+        recipeId: 'camera.video',
+        steps: [
+          { verb: 'intent', action: 'android.media.action.VIDEO_CAMERA' },
+          { verb: 'wait', ms: 900 },
+          { verb: 'look', note: 'the video camera is open' },
         ],
       };
     },
