@@ -266,7 +266,17 @@ class VoiceService : Service() {
                 speaking = false
                 resume()
             }
-            if (!busy && !speaking && quietFor > 20_000) {
+            // The conversation window has closed: nobody is following up, so the
+            // recogniser stops being needed and the on-device spotter takes the
+            // microphone back. This is the hand-back that keeps battery honest.
+            val idle = !busy && !speaking
+            val windowClosed = System.currentTimeMillis() > awakeUntil
+            if (idle && windowClosed && useLocalEars() && recognizer != null) {
+                note("window closed — on-device ears")
+                discarding()
+                armLocal()
+            }
+            if (!busy && !speaking && quietFor > 20_000 && !useLocalEars()) {
                 note("restarting the microphone")
                 lastSign = System.currentTimeMillis()
                 rebuild()
@@ -361,6 +371,7 @@ class VoiceService : Service() {
         setState(State.STOPPED)
         runCatching { tts?.stop(); tts?.shutdown() }
         Sounds.release()
+        WakeEars.stop()
         // the phone killed us, or it was asked to: come back if the person still wants ears
         VoiceRestart.schedule(this, 5_000)
         io.shutdownNow()
@@ -375,14 +386,56 @@ class VoiceService : Service() {
      * start is posted one frame later, which is the difference between "it hears me"
      * and "it hears me sometimes".
      */
+    /**
+     * Who holds the microphone right now.
+     *
+     * The microphone has exactly one owner. While nobody is talking to Nick, the on-device
+     * spotter owns it: offline, no quota, and it cannot go stale. Inside the conversation
+     * window — the seconds after the name, when a follow-up needs no name again — the
+     * recogniser owns it, because that is what turns speech into a command.
+     */
     private fun listen() {
         if (!keepListening || busy) return
-        val r = recognizer ?: run { build(); listen(); return }
+        if (useLocalEars()) {
+            armLocal()
+            return
+        }
+        listenCloud()
+    }
+
+    private fun useLocalEars(): Boolean =
+        // a person who turned the wake word off wants every sentence treated as a command
+        NickPrefs.wakeRequired(this) && NickPrefs.localEars(this) && WakeEars.installed(this) && !speaking && !busy
+
+    /**
+     * Arm the spotter and wait. It calls back on the main thread the instant it hears the
+     * name, at which point the window opens, the spotter lets go of the microphone, and the
+     * recogniser starts — in that order, because two owners is how a microphone goes silent.
+     */
+    private fun armLocal() {
+        if (!keepListening || busy || speaking) return
+        setState(State.IDLE_LISTENING)
+        note("waiting for the wake word (on-device)")
+        WakeEars.start(this) {
+            if (!keepListening || busy || speaking) return@start
+            awakeUntil = System.currentTimeMillis() + NickPrefs.awakeMs(this)
+            setState(State.WAKE_WORD_DETECTED)
+            note("heard the wake word")
+            WakeEars.pause()
+            main.postDelayed({ listen() }, 140)
+        }
+    }
+
+    private fun listenCloud() {
+        if (!keepListening || busy) return
+        // the spotter gives the microphone back before the recogniser asks for it
+        WakeEars.pause()
+        val r = recognizer ?: run { build(); listenCloud(); return }
         // Google's engine drops its binder after a session; the app that keeps listening
         // for a day has to hand it a fresh recogniser rather than a stale one.
         if (sessions >= 5) {
             discarding()
-            listen()
+            listenCloud()
             return
         }
         if (state != State.WAKE_WORD_DETECTED && state != State.WAITING_FOR_NEXT_COMMAND) {
@@ -447,6 +500,10 @@ class VoiceService : Service() {
             },
         )
         diag = "${next.name.lowercase()} · $diag".take(120)
+        if (NickPrefs.localEars(this) && WakeEars.installed(this)) {
+            stats = (if (WakeEars.ready) "on-device · ${WakeEars.diag}" else "on-device · loading") +
+                " · tries $tries · last $lastErr"
+        }
     }
 
     private fun resume() {
@@ -902,6 +959,9 @@ class VoiceService : Service() {
     private fun speak(text: String) {
         val said = Voice.speakable(text)
         if (said.isEmpty()) return
+        // Nick must never be the thing he hears next: the spotter lets go of the
+        // microphone for the length of the answer, and the recogniser never runs then.
+        WakeEars.pause()
         applyLanguage(Locale.getDefault())
         // ask for the audio only for as long as the answer takes: a ducked song is fine,
         // a song stopped for a whole conversation is not

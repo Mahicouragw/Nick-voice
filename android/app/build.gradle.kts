@@ -98,7 +98,16 @@ android {
         viewBinding = false
         buildConfig = true
     }
-    packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+    packaging {
+        resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // Vosk ships a native library for every ABI; we build for phones only.
+        jniLibs.useLegacyPackaging = false
+    }
+    // The model is read from assets and copied once at first run; compressing it would
+    // only make that first copy slower.
+    androidResources {
+        noCompress += listOf("mdl", "fst", "ark", "mat", "dubm", "int", "txt", "conf", "json")
+    }
 }
 
 dependencies {
@@ -106,4 +115,12 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+
+    // On-device wake word. Apache-2.0, offline, no key and no account: the acoustic model
+    // is bundled in the APK and the search is restricted to the sound of the name, so it
+    // costs a fraction of a core instead of a network round trip per second.
+    // Keep these as inline strings with @aar — a version catalog drops the qualifier and
+    // pulls a second copy of JNA, which fails at runtime with duplicate native classes.
+    implementation("com.alphacephei:vosk-android:0.3.75@aar")
+    implementation("net.java.dev.jna:jna:5.18.1@aar")
 }

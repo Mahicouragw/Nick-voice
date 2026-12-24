@@ -161,6 +161,20 @@ object NickPrefs {
             .getLong("awake_ms", 45_000L)
             .coerceIn(10_000L, 300_000L)
 
+    /**
+     * The on-device wake word, on unless it is switched off.
+     *
+     * It costs nothing when it is not listening, it works in a tunnel, it has no quota, and
+     * the only reason to turn it off is a phone on which the model refuses to load — in
+     * which case the app falls back to the recogniser path by itself.
+     */
+    fun localEars(ctx: Context): Boolean =
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("local_ears", true)
+
+    fun setLocalEars(ctx: Context, on: Boolean) {
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("local_ears", on).apply()
+    }
+
     fun setAwakeMs(ctx: Context, ms: Long) {
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
             .putLong("awake_ms", ms.coerceIn(10_000L, 300_000L)).apply()
