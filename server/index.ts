@@ -39,6 +39,7 @@ import { makeStore, type PublishedRow } from './store.ts';
 import { sftExamples, stats, toJsonl, toPlain } from './training.ts';
 import { createBridgeHub, type BridgeDevice } from './bridge.ts';
 import { forUser, forUserError } from '../shared/userText.ts';
+import { LIMITS } from '../shared/limits.ts';
 import { bridgeToken } from './tokens.ts';
 import type { AgentEvent, MediaFile } from '../shared/types.ts';
 
@@ -448,7 +449,7 @@ function limited(req: express.Request, limit: number, windowMs: number): boolean
 
 /** How many runs may be in flight at once, across everybody. */
 let runningNow = 0;
-const MAX_PARALLEL_RUNS = 12;
+const MAX_PARALLEL_RUNS = LIMITS.parallelRuns;
 
 /* --------------------------------------------------------------------- run */
 
@@ -467,7 +468,7 @@ app.post('/api/run', async (req, res) => {
     res.status(429).json({ error: 'Nick is busy on this server right now — try again in a moment' });
     return;
   }
-  if (limited(req, 60, 10 * 60_000)) {
+  if (limited(req, LIMITS.runsPerWindow, LIMITS.windowMs)) {
     res.status(429).json({ error: 'too many requests from this address — wait a minute and try again' });
     return;
   }
