@@ -39,6 +39,15 @@ android {
         buildConfigField("String", "DEFAULT_TOKEN", "\"$defaultToken\"")
         // where "check for updates" looks — the same repo the APK is built from
         buildConfigField("String", "GITHUB_REPO", "\"Mahicouragw/Nick-voice\"")
+
+        /**
+         * Phones only, and only the two ARM ABIs — this is the difference between a 100 MB
+         * update and a 50 MB one. The speech model's native library used to be packed for
+         * x86 and x86_64 as well, which no phone can use, and the model's text files were
+         * being stored uncompressed: 30 MB of English dictionary that compresses to a
+         * third of that on its own.
+         */
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     signingConfigs {
@@ -106,4 +115,12 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+
+    // On-device wake word. Apache-2.0, offline, no key and no account: the acoustic model
+    // is bundled in the APK and the search is restricted to the sound of the name, so it
+    // costs a fraction of a core instead of a network round trip per second.
+    // Keep these as inline strings with @aar — a version catalog drops the qualifier and
+    // pulls a second copy of JNA, which fails at runtime with duplicate native classes.
+    implementation("com.alphacephei:vosk-android:0.3.75@aar")
+    implementation("net.java.dev.jna:jna:5.18.1@aar")
 }

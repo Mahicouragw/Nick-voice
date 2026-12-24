@@ -134,6 +134,29 @@ jobs:
 
       # We have never compiled this Kotlin in the authoring environment, so this
       # step is also the first real compile. Fix errors here, not on your phone.
+      # The wake-word model is not in the repository: 36 MB of acoustic model does not
+      # belong in git, and the phone cannot be asked to paste anything. It is fetched here,
+      # once per build, and packed into the APK — so the app ships able to hear "Nick" with
+      # no network, no key and no first-run download. A build without it still works (the
+      # app falls back to the recogniser), so a network blip in CI cannot block an update.
+      - name: On-device wake-word model
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          ASSET=android/app/src/main/assets/model-en-us
+          if [ -d "$ASSET" ]; then echo "model already present"; du -sh "$ASSET"; exit 0; fi
+          MODEL=vosk-model-small-en-in-0.4
+          echo "fetching $MODEL"
+          curl -fsSL --retry 3 --retry-delay 2 -o /tmp/model.zip \
+            "https://alphacephei.com/vosk/models/$MODEL.zip"
+          sha256sum /tmp/model.zip
+          unzip -q /tmp/model.zip -d /tmp/model
+          mkdir -p android/app/src/main/assets
+          mv "/tmp/model/$MODEL" "$ASSET"
+          printf 'vosk-small-en-in-0.4\n' > "$ASSET/uuid"
+          du -sh "$ASSET"
+          ls "$ASSET"
+
       - name: Assemble (release if signed, otherwise a debug test build)
         working-directory: android
         run: |

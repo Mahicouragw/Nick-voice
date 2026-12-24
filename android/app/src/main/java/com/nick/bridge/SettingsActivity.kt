@@ -220,6 +220,25 @@ class SettingsActivity : AppCompatActivity() {
             NickPrefs.setAwakeMs(this, next)
             showVoice()
         })
+        box.addView(
+            toggle("On-device wake word (offline)", NickPrefs.localEars(this)) {
+                NickPrefs.setLocalEars(this, it)
+                VoiceService.kick(if (it) "on-device ears" else "cloud ears")
+                showVoice()
+            },
+        )
+        box.addView(
+            android.widget.TextView(this).apply {
+                text = if (!WakeEars.installed(this@SettingsActivity)) {
+                    "This build has no wake-word model — the phone's own speech service is used."
+                } else {
+                    "Hears \"Nick\" on the phone itself: offline, no account, no quota. " +
+                        if (WakeEars.ready) "Ready." else "Loading the model…"
+                }
+                textSize = 12f
+                setPadding(0, 0, 0, 10)
+            },
+        )
         box.addView(toggle("Wake word required", NickPrefs.wakeRequired(this)) {
             NickPrefs.setWakeRequired(this, it)
             showVoice()
