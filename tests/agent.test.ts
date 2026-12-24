@@ -1262,3 +1262,63 @@ test('torch, site search, close and top are commands; "open amazon" is not a sea
   const top = first('go to top');
   if (top?.verb === 'scroll') assert.equal(top.amount, 0, 'a fixed 400px is a sixth of a large phone');
 });
+
+/**
+ * Sending, finding a person, recording, and one-word pages.
+ *
+ * "Send it" is the sentence that finishes every mail and every message — if it cannot be
+ * said, the whole flow ends with the person's thumb. A name is not a number, so "call
+ * Ravi" opens contacts with the name typed rather than guessing which Ravi.
+ */
+test('send, contacts, video and one-word settings pages', async () => {
+  const { matchRecipe } = await import('../shared/agent/recipes.ts');
+  const screen = {
+    app: 'com.google.android.gm',
+    route: 'compose',
+    title: 'Compose',
+    nodes: [
+      { id: 0, role: 'button' as const, label: 'Send', bounds: { x: 900, y: 100, w: 120, h: 80 }, clickable: true, editable: false, selected: false },
+      { id: 1, role: 'field' as const, label: 'Subject', bounds: { x: 100, y: 200, w: 600, h: 80 }, clickable: false, editable: true, selected: false },
+    ],
+  };
+
+  for (const text of ['send it', 'send', 'press send', 'పంపు', 'भेज दो']) {
+    const plan = matchRecipe(text, { media: [], screen });
+    // "press send" is equally well served by the generic tap-a-named-control recipe —
+    // what matters is that the thing tapped is Send
+    assert.ok(
+      ['follow.send', 'follow.tap'].includes(String(plan?.recipeId)),
+      `"${text}" could not send (got ${plan?.recipeId})`,
+    );
+    const step = plan?.steps[0];
+    if (step?.verb === 'tap' && 'label' in (step.target as object)) {
+      assert.equal((step.target as { label: string }).label, 'Send');
+    }
+  }
+  // with nothing to send, the recipe declines instead of tapping the middle of the screen
+  assert.notEqual(matchRecipe('send it', { media: [] })?.recipeId, 'follow.send');
+
+  const call = matchRecipe('call Ravi', { media: [] });
+  assert.equal(call?.recipeId, 'contacts.find');
+  const step = call?.steps[0];
+  if (step?.verb === 'intent') {
+    assert.equal(step.extras?.query, 'Ravi');
+    assert.match(String(step.data), /contacts/);
+  }
+  // a number is still dialled directly, never opened in contacts
+  assert.equal(matchRecipe('call 9876543210', { media: [] })?.recipeId, 'phone.call');
+
+  const video = matchRecipe('record a video', { media: [] });
+  assert.equal(video?.recipeId, 'camera.video');
+
+  // one word that names a settings page is a request to see it
+  for (const [text, action] of [
+    ['battery', 'android.settings.BATTERY_SAVER_SETTINGS'],
+    ['brightness', 'android.settings.DISPLAY_SETTINGS'],
+    ['storage', 'android.settings.INTERNAL_STORAGE_SETTINGS'],
+  ] as const) {
+    const page = matchRecipe(text, { media: [] })?.steps[0];
+    assert.equal(page?.verb, 'intent', `"${text}" opened nothing`);
+    if (page?.verb === 'intent') assert.equal(page.action, action);
+  }
+});
