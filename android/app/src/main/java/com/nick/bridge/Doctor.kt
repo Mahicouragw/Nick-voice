@@ -37,6 +37,7 @@ object Doctor {
         log("state: " + VoiceService.state.name.lowercase())
         log("ears: " + (if (VoiceService.running) "on" else "OFF — press \"Always listen\"") +
             " · wake word ${if (NickPrefs.wakeRequired(ctx)) "required" else "not required"} · ${VoiceService.diag}")
+        log("ears detail: " + VoiceService.stats)
 
         if (saved == null) {
             log("URL: none saved — press Connect on the first screen")

@@ -225,6 +225,7 @@ class SettingsActivity : AppCompatActivity() {
             showVoice()
         })
         box.addView(button("Allow background listening") { battery() })
+        box.addView(button("Let Nick start itself (Autostart)") { autostart() })
     }
 
     /**
@@ -247,6 +248,36 @@ class SettingsActivity : AppCompatActivity() {
                 runCatching { startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
                 toast("Allow Nick Bridge to run in the background")
             }
+    }
+
+    /**
+     * The second setting Android will not let an app set: whether the phone's own manager
+     * kills it.
+     *
+     * Vivo, Oppo, Realme, Xiaomi, iQOO, Samsung and OnePlus all ship a task killer that
+     * ignores Android's rules, and every one of them hides its autostart switch behind a
+     * different intent. Guessing is what makes people give up, so this opens the phone's
+     * own screen where one exists and otherwise says where to look. Without this, "Nick
+     * stops answering after a while" is not a bug in Nick.
+     */
+    private fun autostart() {
+        val candidates = listOf(
+            "com.miui.securitycenter" to "com.miui.permcenter.autostart.AutoStartManagementActivity",
+            "com.coloros.safecenter" to "com.coloros.safecenter.permission.startup.StartupAppListActivity",
+            "com.coloros.safecenter" to "com.coloros.safecenter.startupapp.StartupAppListActivity",
+            "com.oppo.safe" to "com.oppo.safe.permission.startup.StartupAppListActivity",
+            "com.vivo.permissionmanager" to "com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
+            "com.iqoo.secure" to "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity",
+            "com.oneplus.security" to "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity",
+            "com.samsung.android.lool" to "com.samsung.android.sm.ui.battery.BatteryActivity",
+            "com.huawei.systemmanager" to "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+            "com.transsion.phonemaster" to "com.itel.autostart.AutoStartActivity",
+        )
+        for ((pkg, cls) in candidates) {
+            val intent = android.content.Intent().setClassName(pkg, cls)
+            if (runCatching { startActivity(intent) }.isSuccess) return
+        }
+        toast("Settings → Apps → Nick Bridge → allow autostart / background activity")
     }
 
     override fun onStart() {
