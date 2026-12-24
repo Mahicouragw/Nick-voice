@@ -14,7 +14,7 @@
 import type { Action, MediaFile, Screen, UiNode } from '../types.ts';
 import { resolveApp } from '../appmap.ts';
 import { intents } from './normalize.ts';
-import type { Plan } from './planner.ts';
+import { HELP, type Plan } from './planner.ts';
 
 export interface RecipeContext {
   media: MediaFile[];
@@ -1194,6 +1194,22 @@ export const RECIPES: Recipe[] = [
           { verb: 'look', note: 'the video camera is open' },
         ],
       };
+    },
+  },
+
+  {
+    id: 'help',
+    title: 'What can I do',
+    build: (text) => {
+      // The catalogue is only ever spoken when it is asked for. It used to be appended to
+      // every sentence Nick did not understand, which made a missed word sound like a
+      // menu being read down the phone.
+      const asked =
+        /^(?:help|what can you do|what can i say|examples|list|commands)\??$/i.test(text.trim()) ||
+        /\bwhat\s+(?:can|could)\s+(?:you|i)\s+(?:do|say)\b/i.test(text) ||
+        /^(?:సహాయం|సహాయము|मदद|सहायता)\??$/i.test(text.trim());
+      if (!asked) return null;
+      return { say: HELP, source: 'recipe', recipeId: 'help', steps: [] };
     },
   },
 ];

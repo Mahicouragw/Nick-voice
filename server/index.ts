@@ -84,6 +84,9 @@ let lastModelError: 'auth' | 'quota' | 'model' | null = null;
  */
 let lastPlan: { goal: string; answeredBy: 'recipe' | 'model' | 'fallback'; planner: string } | null = null;
 
+/** the last time a run crashed, in the server's own words — diagnostics only */
+let lastCrash: string | null = null;
+
 function classifyModelError(message: string): 'auth' | 'quota' | 'model' {
   const m = message.toLowerCase();
   if (m.includes('401') || m.includes('403') || m.includes('unauthorized') || m.includes('invalid api key') || m.includes('api key not valid')) return 'auth';
@@ -380,6 +383,7 @@ app.get('/api/health', (_req, res) =>
     model: currentProvider() ? 'online' : 'basic',
     modelError: lastModelError,
     lastPlan,
+    lastCrash,
     providers: allProviders(providerEnv()).map((p) => p.id),
     commit: (process.env.RENDER_GIT_COMMIT || process.env.GIT_COMMIT || process.env.SOURCE_VERSION || '').slice(0, 7) || null,
     startedAt: bootedAt,
@@ -628,6 +632,7 @@ app.post('/api/run', async (req, res) => {
   } catch (err) {
     // the crash itself is for the log; the person gets a sentence
     console.error('  run crashed:', err);
+    lastCrash = `${new Date().toISOString()} · ${(err instanceof Error ? err.message : String(err)).slice(0, 180)}`;
     write({ type: 'error', at: Date.now(), text: 'Something went wrong in the middle of that. Ask again and I will retry.' });
     result = { ok: false, said: [], steps: 0, stopped: 'crash', audit: [] };
   } finally {

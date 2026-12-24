@@ -229,7 +229,36 @@ export class AgentRunner {
       // ---- act ------------------------------------------------------------
       this.steps++;
       this.emit({ type: 'action', action, text: describeAction(action), at: Date.now() });
-      const res = await this.o.device.execute(action);
+
+      /**
+       * A device that throws must not end the conversation.
+       *
+       * `execute` talks to a phone over a socket: it can time out, the screen can change
+       * under it, the accessibility window can be gone for a moment. Until now any throw
+       * here escaped `run()` and became one generic sentence for the whole command — the
+       * person saw "something went wrong" three times in a row and had no idea that the
+       * tap had simply raced the app.
+       */
+      let res;
+      try {
+        res = await this.o.device.execute(action);
+      } catch (err) {
+        const why = (err as Error).message || 'no answer';
+        this.emit({ type: 'thought', text: `the phone did not answer (${why}) — trying once more`, at: Date.now() });
+        await new Promise((r) => setTimeout(r, 450));
+        try {
+          res = await this.o.device.execute(action);
+        } catch (again) {
+          failures++;
+          const note = `could not ${describeAction(action)}: ${(again as Error).message || why}`;
+          this.emit({ type: 'thought', text: note, at: Date.now() });
+          if (failures >= 3) {
+            this.say('The phone stopped answering. Say the next thing when you are ready.');
+            return this.finish(false, 'device unreachable');
+          }
+          continue;
+        }
+      }
       this.screen = res.screen;
       this.record(action, res);
       this.emit({ type: 'observation', observation: res, text: res.note, at: Date.now() });

@@ -139,13 +139,20 @@ test('open app + browse: deep links win over hunting for an icon', async () => {
   );
 });
 
-test('offline planner: unknown goals fail gracefully and suggest what works', async () => {
+test('offline planner: unknown goals get one short line, not the catalogue', async () => {
   const { runner, events } = harness(true);
   const result = await runner.run('reconcile my quarterly tax filing');
   assert.equal(result.steps, 0);
   const said = events.filter((e) => e.type === 'assistant').map((e) => e.text).join(' ');
-  assert.match(said, /not sure how to do that/i, 'it says so plainly');
-  assert.match(said, /open Instagram/, 'and it lists things that do work');
+  assert.match(said, /didn't catch that|not sure/i, 'it says so plainly');
+  assert.ok(!/open Instagram/.test(said), 'and it does not read the catalogue out loud');
+  assert.ok(said.length < 140, `the apology was ${said.length} characters`);
+
+  // asking for examples is how you get the catalogue
+  const asked = await runner.run('help');
+  const help = events.filter((e) => e.type === 'assistant').map((e) => e.text).join(' ');
+  assert.match(help, /open Instagram/, 'help must still list what works');
+  assert.equal(asked.steps, 0, 'help does not touch the phone');
 });
 
 /* --------------------------------------------- live session: follow-ups */
@@ -1408,4 +1415,31 @@ test('the conversation has no artificial limit', async () => {
 
   // and a run may not hang forever: the phone assumes it died
   assert.ok(LIMITS.runDeadlineMs >= 60_000 && LIMITS.runDeadlineMs <= 180_000);
+});
+
+/**
+ * A missed sentence is one sentence, not a catalogue.
+ *
+ * The list of examples was appended to every failed sentence, so a person who said a word
+ * Nick did not know had the whole menu read down the phone — three times in a row in the
+ * log that produced this fix. The list belongs to "help", and only to "help".
+ */
+test('an unknown sentence gets one short line, and "help" gets the examples', async () => {
+  const { OfflinePlanner } = await import('../shared/agent/planner.ts');
+  const { matchRecipe } = await import('../shared/agent/recipes.ts');
+
+  const planner = new OfflinePlanner();
+  for (const goal of ['Sainik', 'hennak', 'blah blah something']) {
+    const plan = await planner.plan({ goal, media: [], memory: [], done: [] } as never);
+    assert.ok(!/open Instagram|post the latest photo|youtube/i.test(plan.say), `"${goal}" read out the catalogue`);
+    assert.ok(plan.say.length < 140, `"${goal}" got ${plan.say.length} characters of answer`);
+    assert.match(plan.say, /catch that|say it again/i);
+  }
+
+  // and the catalogue is one word away when it is actually wanted
+  for (const ask of ['help', 'what can you do', 'examples']) {
+    const plan = matchRecipe(ask, { media: [] });
+    assert.equal(plan?.recipeId, 'help', `"${ask}" did not reach the examples`);
+    assert.ok(String(plan?.say).includes('open Instagram'), `"${ask}" gave nothing to try`);
+  }
 });

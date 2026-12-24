@@ -56,6 +56,7 @@ object Doctor {
         log("model: " + model(client, base))
         log(keysLine(base))
         log("last plan: " + lastPlan(client, base))
+        log("last crash on server: " + lastCrash(client, base))
 
         val token = http(client, "$base/api/bridge/token")
         log("2/3 bridge token: $token" + when {
@@ -116,6 +117,20 @@ object Doctor {
                     "recipe" -> "a recipe answered “$goal”"
                     else -> "nothing could answer “$goal” — this is the case to report"
                 }
+            }
+        } catch (e: Exception) {
+            "${e.javaClass.simpleName}: ${e.message ?: "no answer"}"
+        }
+    }
+
+    /** The server's own words about the last run that threw, so a bug can be named. */
+    private fun lastCrash(client: OkHttpClient, base: String): String {
+        return try {
+            client.newCall(Request.Builder().url("$base/api/health").build()).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful || body.isBlank()) return "unknown"
+                val text = org.json.JSONObject(body).optString("lastCrash", "")
+                if (text.isBlank()) "none since the last deploy" else text
             }
         } catch (e: Exception) {
             "${e.javaClass.simpleName}: ${e.message ?: "no answer"}"

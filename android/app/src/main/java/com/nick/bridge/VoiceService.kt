@@ -127,7 +127,12 @@ class VoiceService : Service() {
          */
         private val WAKE = Regex(
             "\\b(?:hey|hay|hi|hello|ok|okay|oi|aro|are)?[,\\s\\-]*" +
-                "(?:nick|nic|nik|nike|knick|nyk|nicky|nicki|nicks|nicked|nikki|nikk?y|nikon)(?:'s|s)?\\b",
+                // This is a list of what recognisers actually return on an Indian phone.
+                // "Nick" is heard as "Sainik" and "hennak" in the log that produced this
+                // fix, and a wake word you have to pronounce correctly is not a wake word.
+                "(?:nick|nic|nik|nike|knick|nyk|nicky|nicki|nicks|nicked|nikki|nikk?y|nikon|" +
+                "sainik|sainick|sanik|saink|sanic|saneek|sannik|hennak|henik|heynak|heynik|hennok|" +
+                "nikk|nikh|nikku|nikhil?)(?:'s|s)?\\b",
             RegexOption.IGNORE_CASE,
         )
         private val WAKE_TELUGU = Regex("నిక్|నిక్కు|నిక్కీ|నిక్క|హే\\s*నిక్|నిక్\\s*విను|నిక్\\s*బ్రిడ్జ్")
