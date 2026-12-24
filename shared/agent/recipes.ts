@@ -752,7 +752,9 @@ export const RECIPES: Recipe[] = [
         say: `Scrolling ${dir}.`,
         source: 'recipe',
         recipeId: 'follow.scroll',
-        steps: Array.from({ length: times }, () => ({ verb: 'scroll', direction: dir as 'up' | 'down', amount: 400 } satisfies Action)),
+        // amount 0 means "one comfortable screenful", computed from the display — 400
+        // pixels is most of a small phone and a sixth of a large one
+        steps: Array.from({ length: times }, () => ({ verb: 'scroll', direction: dir as 'up' | 'down', amount: 0 } satisfies Action)),
       };
     },
   },
@@ -1000,6 +1002,111 @@ export const RECIPES: Recipe[] = [
         source: 'recipe',
         recipeId: 'global.gesture',
         steps: [{ verb: 'global', name } as Action],
+      };
+    },
+  },
+
+  {
+    id: 'torch.set',
+    title: 'Torch on or off',
+    build: (text) => {
+      const asked = /\b(?:torch|flashlight|flash\s?light|lamp)\b/i.test(text);
+      if (!asked) return null;
+      const off = /\b(?:turn\s+off|off|close|stop|band|disable)\b/i.test(text) || /\blem\s+band\b/i.test(text);
+      return {
+        say: off ? 'Torch off.' : 'Torch on.',
+        source: 'recipe',
+        recipeId: 'torch.set',
+        steps: [{ verb: 'torch', on: !off } as Action],
+      };
+    },
+  },
+  {
+    id: 'site.search',
+    title: 'Search inside an app or a site',
+    build: (text) => {
+      const SITES: [RegExp, string, (q: string) => string][] = [
+        [/\bamazon\b/i, 'Amazon', (q) => `https://www.amazon.in/s?k=${q}`],
+        [/\bflipkart\b/i, 'Flipkart', (q) => `https://www.flipkart.com/search?q=${q}`],
+        [/\bmyntra\b/i, 'Myntra', (q) => `https://www.myntra.com/${q}`],
+        [/\bswiggy\b/i, 'Swiggy', (q) => `https://www.swiggy.com/search?query=${q}`],
+        [/\bzomato\b/i, 'Zomato', (q) => `https://www.zomato.com/search?q=${q}`],
+        [/\bwikipedia\b/i, 'Wikipedia', (q) => `https://en.wikipedia.org/w/index.php?search=${q}`],
+        [/\bgithub\b/i, 'GitHub', (q) => `https://github.com/search?q=${q}`],
+        [/\bplay\s?store\b/i, 'Play Store', (q) => `market://search?q=${q}`],
+        [/\bgoogle\b/i, 'Google', (q) => `https://www.google.com/search?q=${q}`],
+        [/\byoutube\b/i, 'YouTube', (q) => `https://www.youtube.com/results?search_query=${q}`],
+      ];
+      // "search amazon for shoes" / "amazon లో shoes వెతుకు"
+      const site = SITES.find(([pattern]) => pattern.test(text));
+      if (!site) return null;
+
+      // Google and YouTube are named in sentences that are not searches at all —
+      // "youtube kholo aur lofi bajao" is a request to play something. A shop name is
+      // almost always a search; those two need a search word or a preposition.
+      const SEARCHY = /\b(?:search|find|look\s+for|buy|order|shop\s+for|show\s+me)\b|వెతుకు|వెతకండి|సెర్చ్|खोजो|खोज|ढूंढो|सर्च/i;
+      const GLUE = /\b(?:for|on|in|at|lo|mein|par)\b|पर|में|లో|కోసం/i;
+      const ambiguous = /\b(?:youtube|google|play\s?store)\b/i.test(text);
+      if (ambiguous && !SEARCHY.test(text) && !GLUE.test(text)) return null;
+      // The site's own word, the verb and the glue are all noise; what is left is the
+      // query. Doing it by removal rather than by capture means "search amazon for
+      // running shoes", "amazon for running shoes" and "on amazon running shoes" all
+      // produce the same two words.
+      const q = text
+        .replace(site[0], ' ')
+        .replace(
+          /\b(?:search|find|look\s+for|shop\s+for|buy|show\s+me|order|open|launch)\b|వెతుకు|వెతకండి|సెర్చ్|खोजो|खोज|ढूंढो|सर्च/gi,
+          ' ',
+        )
+        .replace(/^\s*(?:for|on|in|at|lo|mein|par|पर|में|లో|కోసం)\s+/i, '')
+        .replace(/\s*\b(?:for|on|in|at|lo|mein|par|पर|में|లో|కోసం)\s*$/i, '')
+        .replace(/[?.!]+$/, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      // the query has to be about something: "open amazon" is not a search
+      if (q.length < 2 || /^(?:amazon|flipkart|myntra|swiggy|zomato|wikipedia|github|google|youtube|play store)$/i.test(q)) return null;
+      return {
+        say: `Searching ${site[1]} for ${q}.`,
+        source: 'recipe',
+        recipeId: 'site.search',
+        steps: [
+          { verb: 'deep_link', url: site[2](encodeURIComponent(q)) },
+          { verb: 'wait', ms: 900 },
+          { verb: 'look', note: `${site[1]} results for ${q}` },
+        ],
+      };
+    },
+  },
+  {
+    id: 'app.close',
+    title: 'Close what is on screen',
+    build: (text) => {
+      if (!/^(?:close|quit|exit|dismiss)\s+(?:this|the)?\s*(?:app|application|screen)?[.!]?$/i.test(text.trim())) return null;
+      return {
+        say: 'Closing.',
+        source: 'recipe',
+        recipeId: 'app.close',
+        // back out of whatever is open, then stand on the home screen: two backs cover
+        // a dialog and a screen, and home is what "closed" means to a person
+        steps: [{ verb: 'key', key: 'back' }, { verb: 'wait', ms: 350 }, { verb: 'key', key: 'back' }, { verb: 'wait', ms: 350 }, { verb: 'key', key: 'home' }],
+      };
+    },
+  },
+  {
+    id: 'scroll.top',
+    title: 'Jump to the top of a list',
+    build: (text) => {
+      if (!/\b(?:go\s+)?(?:to\s+)?(?:the\s+)?top\b/i.test(text) && !/\bscroll\s+(?:all\s+the\s+way\s+)?up\s+(?:to\s+)?top\b/i.test(text)) return null;
+      return {
+        say: 'To the top.',
+        source: 'recipe',
+        recipeId: 'scroll.top',
+        steps: [
+          { verb: 'scroll', direction: 'up', amount: 0 },
+          { verb: 'scroll', direction: 'up', amount: 0 },
+          { verb: 'scroll', direction: 'up', amount: 0 },
+          { verb: 'look' },
+        ],
       };
     },
   },

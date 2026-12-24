@@ -52,6 +52,8 @@ export function describeAction(a: Action): string {
       return `clear text${a.target ? ` in ${describeTarget(a.target)}` : ''}`;
     case 'swipe':
       return `swipe (${Math.round(a.from.x)},${Math.round(a.from.y)}) → (${Math.round(a.to.x)},${Math.round(a.to.y)})`;
+    case 'torch':
+      return a.on ? 'torch on' : 'torch off';
     case 'volume':
       return `volume ${a.direction}`;
     case 'media':

@@ -1220,3 +1220,45 @@ test('volume, media and the notification shade are commands in three languages',
   const lofi = matchRecipe('play lofi on youtube', { media: [] })?.steps[0];
   assert.notEqual(lofi?.verb, 'media', 'a media button stole a YouTube request');
 });
+
+/**
+ * Four more commands, and one that must never fire by accident.
+ *
+ * A torch, a search inside a particular shop, closing what is open, and jumping to the
+ * top of a list. "open amazon" is the trap: it opens the app, it does not search it for
+ * the word "open" — and that is exactly the kind of thing that used to go wrong when a
+ * query was captured by regex instead of by removal.
+ */
+test('torch, site search, close and top are commands; "open amazon" is not a search', async () => {
+  const { matchRecipe } = await import('../shared/agent/recipes.ts');
+  const recipeOf = (text: string) => matchRecipe(text, { media: [] });
+  const first = (text: string) => recipeOf(text)?.steps[0];
+
+  const on = first('torch on');
+  assert.equal(recipeOf('torch on')?.recipeId, 'torch.set');
+  assert.equal(on?.verb, 'torch');
+  if (on?.verb === 'torch') assert.equal(on.on, true);
+  const off = first('turn off the flashlight');
+  if (off?.verb === 'torch') assert.equal(off.on, false);
+  assert.equal(recipeOf('టార్చ్ ఆన్ చెయ్')?.recipeId, 'torch.set');
+
+  const amazon = first('search amazon for running shoes');
+  assert.equal(recipeOf('search amazon for running shoes')?.recipeId, 'site.search');
+  if (amazon?.verb === 'deep_link') assert.equal(amazon.url, 'https://www.amazon.in/s?k=running%20shoes');
+  const flip = first('flipkart headphones');
+  if (flip?.verb === 'deep_link') assert.match(flip.url, /flipkart\.com\/search\?q=headphones/);
+  const wiki = first('wikipedia Ramanujan');
+  if (wiki?.verb === 'deep_link') assert.match(wiki.url, /wikipedia\.org\/w\/index\.php\?search=Ramanujan/);
+  // the words that mean "search" in Telugu and Hindi are not part of the query
+  const te = first('amazon లో shoes వెతుకు');
+  if (te?.verb === 'deep_link') assert.match(te.url, /amazon\.in\/s\?k=shoes$/);
+
+  // the trap
+  assert.notEqual(recipeOf('open amazon')?.recipeId, 'site.search', '"open amazon" searched instead of opening');
+  assert.notEqual(recipeOf('amazon')?.recipeId, 'site.search', 'a bare shop name is not a search');
+
+  assert.equal(recipeOf('close this app')?.recipeId, 'app.close');
+  assert.equal(recipeOf('go to top')?.recipeId, 'scroll.top');
+  const top = first('go to top');
+  if (top?.verb === 'scroll') assert.equal(top.amount, 0, 'a fixed 400px is a sixth of a large phone');
+});
