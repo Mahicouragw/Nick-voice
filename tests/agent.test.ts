@@ -1272,13 +1272,14 @@ test('torch, site search, close and top are commands; "open amazon" is not a sea
  */
 test('send, contacts, video and one-word settings pages', async () => {
   const { matchRecipe } = await import('../shared/agent/recipes.ts');
-  const screen = {
+  // a minimal screen fixture: the recipes only need labels and boxes
+  const screen: any = {
     app: 'com.google.android.gm',
     route: 'compose',
     title: 'Compose',
     nodes: [
-      { id: 0, role: 'button' as const, label: 'Send', bounds: { x: 900, y: 100, w: 120, h: 80 }, clickable: true, editable: false, selected: false },
-      { id: 1, role: 'field' as const, label: 'Subject', bounds: { x: 100, y: 200, w: 600, h: 80 }, clickable: false, editable: true, selected: false },
+      { id: '0', role: 'button' as const, label: 'Send', bounds: { x: 900, y: 100, w: 120, h: 80 }, clickable: true },
+      { id: '1', role: 'field' as const, label: 'Subject', bounds: { x: 100, y: 200, w: 600, h: 80 }, editable: true },
     ],
   };
 
