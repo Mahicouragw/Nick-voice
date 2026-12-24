@@ -40,6 +40,27 @@ import java.util.concurrent.Executors
  */
 class VoiceService : Service() {
 
+    /**
+     * Where the assistant is, in one word.
+     *
+     * Every bug that looked like "it stopped listening" was a state that never left — a
+     * `busy` that stayed true, a `speaking` that stayed true, a service that was dead
+     * while the notification said otherwise. Naming the states makes "it is stuck" a
+     * thing that can be read on the diagnostics screen instead of guessed at, and makes
+     * the return to listening an explicit edge rather than a side effect.
+     */
+    enum class State {
+        IDLE_LISTENING,
+        WAKE_WORD_DETECTED,
+        COMMAND_LISTENING,
+        COMMAND_PROCESSING,
+        ACTION_EXECUTING,
+        SPEAKING_RESPONSE,
+        WAITING_FOR_NEXT_COMMAND,
+        ERROR_RECOVERY,
+        STOPPED,
+    }
+
     companion object {
         const val ACTION_STOP = "com.nick.bridge.voice.STOP"
         private const val CHANNEL = "nick_voice"
@@ -76,6 +97,10 @@ class VoiceService : Service() {
         @Volatile var diag: String = "no speech yet"
             private set
 
+        /** the current state, readable from the diagnostics screen */
+        @Volatile var state: State = State.STOPPED
+            private set
+
         fun start(ctx: Context) {
             val intent = Intent(ctx, VoiceService::class.java)
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent) else ctx.startService(intent)
@@ -109,7 +134,8 @@ class VoiceService : Service() {
         private val WAKE_HINDI = Regex("निक|निक्की|निक्क|निकु|हे\\s*निक|निक\\s*ब्रिज")
 
         /** How long one wake covers the sentences that follow it. */
-        private const val AWAKE_MS = 25_000L
+        /** only the fallback when a preference is unreadable; NickPrefs.awakeMs is the truth */
+        private const val AWAKE_MS = 45_000L
 
         fun hasWakeWord(text: String): Boolean =
             WAKE.containsMatchIn(text) || WAKE_TELUGU.containsMatchIn(text) || WAKE_HINDI.containsMatchIn(text)
@@ -176,6 +202,9 @@ class VoiceService : Service() {
      */
     private var pendingUntil = 0L
 
+    /** did the last run actually do what was asked? the server's summary says */
+    @Volatile private var lastRunOk = false
+
     /** until this moment, sentences need no wake word (set by saying it) */
     @Volatile private var awakeUntil = 0L
 
@@ -213,7 +242,7 @@ class VoiceService : Service() {
             val quietFor = System.currentTimeMillis() - lastSign
             if (busy && System.currentTimeMillis() > busyUntil) {
                 // the run never finished: the answer never came, so stop waiting for it
-                note("the server did not answer — listening again")
+                setState(State.ERROR_RECOVERY)
                 busy = false
                 lastSign = System.currentTimeMillis()
                 resume()
@@ -222,6 +251,7 @@ class VoiceService : Service() {
                 // the engine never finished, or never started: stop waiting on it
                 note("speech gave no answer — listening again")
                 runCatching { tts?.stop() }
+                focus(false)
                 speaking = false
                 resume()
             }
@@ -255,9 +285,9 @@ class VoiceService : Service() {
                         speaking = true
                         speakingUntil = System.currentTimeMillis() + 15_000
                     }
-                    override fun onDone(utteranceId: String?) { speaking = false; resume() }
+                    override fun onDone(utteranceId: String?) { speaking = false; focus(false); resume() }
                     @Deprecated("the platform still calls this one")
-                    override fun onError(utteranceId: String?) { speaking = false; resume() }
+                    override fun onError(utteranceId: String?) { speaking = false; focus(false); resume() }
                 })
             }
         }
@@ -269,6 +299,8 @@ class VoiceService : Service() {
         }
         recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply { setRecognitionListener(listener) }
         keepListening = true
+        Sounds.setVolume(NickPrefs.beepVolume(this))
+        setState(State.IDLE_LISTENING)
         listen()
         main.postDelayed(watchdog, 6_000)
 
@@ -315,6 +347,7 @@ class VoiceService : Service() {
         keepListening = false
         runCatching { recognizer?.destroy() }
         recognizer = null
+        setState(State.STOPPED)
         runCatching { tts?.stop(); tts?.shutdown() }
         Sounds.release()
         // the phone killed us, or it was asked to: come back if the person still wants ears
@@ -334,13 +367,35 @@ class VoiceService : Service() {
     private fun listen() {
         if (!keepListening || busy) return
         val r = recognizer ?: return
-        note("listening")
+        if (state != State.WAKE_WORD_DETECTED && state != State.WAITING_FOR_NEXT_COMMAND) {
+            setState(State.IDLE_LISTENING)
+        }
         runCatching { r.cancel() }
         main.postDelayed({
             if (!keepListening || busy || speaking) return@postDelayed
             runCatching { r.startListening(intent()) }
                 .onFailure { note("microphone: ${it.message}") }
         }, 80)
+    }
+
+    /** The one place a state changes: it keeps the notification and the diag honest. */
+    private fun setState(next: State) {
+        if (state == next) return
+        state = next
+        note(
+            when (next) {
+                State.IDLE_LISTENING -> "Listening"
+                State.WAKE_WORD_DETECTED -> "Listening — go ahead"
+                State.COMMAND_LISTENING -> "Listening"
+                State.COMMAND_PROCESSING -> "Working…"
+                State.ACTION_EXECUTING -> "Doing it…"
+                State.SPEAKING_RESPONSE -> "Answering…"
+                State.WAITING_FOR_NEXT_COMMAND -> "Listening for the next one"
+                State.ERROR_RECOVERY -> "Recovering the microphone…"
+                State.STOPPED -> "Stopped"
+            },
+        )
+        diag = "${next.name.lowercase()} · $diag".take(120)
     }
 
     private fun resume() {
@@ -529,14 +584,14 @@ class VoiceService : Service() {
 
         val command = withoutWakeWord(text)
         if (saidWake) {
-            awakeUntil = System.currentTimeMillis() + AWAKE_MS
+            awakeUntil = System.currentTimeMillis() + NickPrefs.awakeMs(this)
             // heard, not answered: a pip says "go on" without talking over you
-            Sounds.wake()
-            note("listening")
+            setState(State.WAKE_WORD_DETECTED)
         }
         if (command.isBlank()) {
-            // just the name — one tone, and the microphone stays open for the sentence
-            awakeUntil = System.currentTimeMillis() + AWAKE_MS
+            // just the name — one tone says "go on", and the microphone stays open
+            awakeUntil = System.currentTimeMillis() + NickPrefs.awakeMs(this)
+            if (NickPrefs.beepStart(this)) Sounds.start()
             resume()
             return
         }
@@ -586,7 +641,8 @@ class VoiceService : Service() {
         }
         busy = true
         busyUntil = System.currentTimeMillis() + 90_000
-        Sounds.start()
+        setState(State.COMMAND_PROCESSING)
+        if (NickPrefs.beepStart(this)) Sounds.start()
         saidLang = Voice.tagFor(this, goal)
         note("working: $goal")
         runCatching { recognizer?.cancel() }
@@ -601,10 +657,11 @@ class VoiceService : Service() {
                 onError = { message ->
                     main.post {
                         busy = false
-                        awakeUntil = System.currentTimeMillis() + AWAKE_MS
+                        awakeUntil = System.currentTimeMillis() + NickPrefs.awakeMs(this@VoiceService)
+                        setState(State.ERROR_RECOVERY)
                         note(message.take(60))
                         speak(message)
-                        Sounds.failed()
+                        if (NickPrefs.beepDone(this@VoiceService)) Sounds.failed()
                         resume()
                     }
                 },
@@ -635,17 +692,27 @@ class VoiceService : Service() {
                 speak("$reason Say yes or no.")
             }
 
+            "action", "step" -> setState(State.ACTION_EXECUTING)
+
             "error" -> {
                 val text = event.optString("text").trim()
                 if (text.isNotEmpty()) speak(text)
             }
 
+            "summary" -> {
+                // what the server actually achieved, so the sound never lies
+                lastRunOk = event.optJSONObject("data")?.optBoolean("ok", false) ?: false
+            }
+
             "done" -> {
                 busy = false
                 busyUntil = 0L
-                awakeUntil = System.currentTimeMillis() + AWAKE_MS
-                Sounds.done()
-                note("listening")
+                awakeUntil = System.currentTimeMillis() + NickPrefs.awakeMs(this)
+                // completion is a different sound, and only for a completed action
+                if (NickPrefs.beepDone(this)) {
+                    if (lastRunOk) Sounds.done() else Sounds.failed()
+                }
+                setState(State.WAITING_FOR_NEXT_COMMAND)
                 resume()
             }
         }
@@ -657,6 +724,9 @@ class VoiceService : Service() {
         val said = Voice.speakable(text)
         if (said.isEmpty()) return
         applyLanguage(Locale.getDefault())
+        // ask for the audio only for as long as the answer takes: a ducked song is fine,
+        // a song stopped for a whole conversation is not
+        focus(true)
         val engine = tts
         if (engine == null) {
             // no engine at all: say nothing and keep listening, rather than going deaf
@@ -664,6 +734,7 @@ class VoiceService : Service() {
             return
         }
         speaking = true
+        setState(State.SPEAKING_RESPONSE)
         // a generous deadline, scaled to the answer: ~120 ms per character plus a second
         speakingUntil = System.currentTimeMillis() + 1_000 + said.length * 120L
         val accepted = runCatching {
@@ -672,6 +743,36 @@ class VoiceService : Service() {
         if (accepted == TextToSpeech.ERROR) {
             speaking = false
             resume()
+        }
+    }
+
+    /**
+     * Audio focus, for the length of one answer.
+     *
+     * Without it, music keeps playing under the reply and the microphone hears both —
+     * the assistant transcribing a song, or its own voice, as the next command. With it,
+     * the phone ducks what it was playing, the answer is audible, and the release puts
+     * everything back.
+     */
+    private var focused = false
+
+    /** a real listener, because a null one is a null pointer on some Android versions */
+    private val focusListener = android.media.AudioManager.OnAudioFocusChangeListener { }
+
+    private fun focus(on: Boolean) {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return
+        if (on == focused) return
+        focused = on
+        runCatching {
+            if (on) {
+                am.requestAudioFocus(
+                    focusListener,
+                    android.media.AudioManager.STREAM_MUSIC,
+                    android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+                )
+            } else {
+                am.abandonAudioFocus(focusListener)
+            }
         }
     }
 

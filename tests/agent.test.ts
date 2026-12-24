@@ -1383,3 +1383,29 @@ test('the model answers anything that is not a crisp command', async () => {
   const still = await degraded.plan({ goal: 'torch on' } as never);
   assert.equal(still.recipeId, 'torch.set', 'a working recipe was lost with the model');
 });
+
+
+/**
+ * No session limit, and it must stay that way.
+ *
+ * "It works for five commands and then stops" is the most expensive kind of bug: it looks
+ * like a bug in the agent and it is a number in a server. These limits are published in
+ * shared/limits.ts so that lowering one cannot be an accident — a person talking to their
+ * phone all evening must never meet a wall.
+ */
+test('the conversation has no artificial limit', async () => {
+  const { LIMITS } = await import('../shared/limits.ts');
+
+  // a ten-minute window must allow far more commands than any real conversation
+  assert.ok(LIMITS.runsPerWindow >= 100, `only ${LIMITS.runsPerWindow} runs per window — that is a session cap in disguise`);
+  assert.ok(LIMITS.windowMs >= 10 * 60_000, 'the window is shorter than ten minutes');
+  assert.ok(LIMITS.parallelRuns >= 20, 'a household of phones would queue behind each other');
+
+  // the follow-up window is long enough to say two sentences, and configurable
+  assert.ok(LIMITS.awakeDefaultMs >= 30_000, 'a 30-second follow-up window is too short to be a conversation');
+  assert.ok(LIMITS.awakeMaxMs >= 120_000, 'the longest window the person can choose is too short');
+  assert.ok(LIMITS.awakeMinMs > 0 && LIMITS.awakeMinMs < LIMITS.awakeDefaultMs);
+
+  // and a run may not hang forever: the phone assumes it died
+  assert.ok(LIMITS.runDeadlineMs >= 60_000 && LIMITS.runDeadlineMs <= 180_000);
+});

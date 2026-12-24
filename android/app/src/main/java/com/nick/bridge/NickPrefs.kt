@@ -119,4 +119,50 @@ object NickPrefs {
     fun setListening(ctx: Context, on: Boolean) {
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("listening", on).apply()
     }
+
+    /* ------------------------------------------------------------- the voice */
+
+    /** the beep before a command is processed */
+    fun beepStart(ctx: Context): Boolean =
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("beep_start", true)
+
+    fun setBeepStart(ctx: Context, on: Boolean) {
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("beep_start", on).apply()
+    }
+
+    /** the beep after an action has actually succeeded */
+    fun beepDone(ctx: Context): Boolean =
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("beep_done", true)
+
+    fun setBeepDone(ctx: Context, on: Boolean) {
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("beep_done", on).apply()
+    }
+
+    /** 0..100, shared by both beeps */
+    fun beepVolume(ctx: Context): Int =
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getInt("beep_volume", 65).coerceIn(0, 100)
+
+    fun setBeepVolume(ctx: Context, percent: Int) {
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putInt("beep_volume", percent.coerceIn(0, 100)).apply()
+    }
+
+    /**
+     * How long a follow-up needs no wake word.
+     *
+     * There is no session, no command count and no hard stop: this is only the gap after
+     * which the assistant asks to be called by name again, and the person decides how
+     * long it is.
+     */
+    fun awakeMs(ctx: Context): Long =
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            // 45s by default — the same number shared/limits.ts publishes for the phone.
+            // Long enough for "open Instagram" then "tap Reels" without the name again,
+            // short enough that a room talking to itself is not being transcribed.
+            .getLong("awake_ms", 45_000L)
+            .coerceIn(10_000L, 300_000L)
+
+    fun setAwakeMs(ctx: Context, ms: Long) {
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+            .putLong("awake_ms", ms.coerceIn(10_000L, 300_000L)).apply()
+    }
 }

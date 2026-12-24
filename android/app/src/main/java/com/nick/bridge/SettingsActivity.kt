@@ -39,6 +39,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var progress: ProgressBar
     private lateinit var actions: LinearLayout
     private lateinit var accessBox: LinearLayout
+    private lateinit var voiceBox: LinearLayout
     private lateinit var crashBox: LinearLayout
     private lateinit var logBox: LinearLayout
     private lateinit var serverField: EditText
@@ -125,6 +126,13 @@ class SettingsActivity : AppCompatActivity() {
         accessBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(accessBox)
 
+        /* -------------------------------------------------------------- voice */
+
+        root.addView(sectionTitle("Voice"))
+        root.addView(paragraph("Two short tones, generated on the phone — nothing is downloaded and no third-party audio is used. The start tone means \"heard you\", the completion tone means \"done\", and it never plays for a failed action."))
+        voiceBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(voiceBox)
+
         /* ------------------------------------------------------------- server */
 
         root.addView(sectionTitle("Server"))
@@ -187,12 +195,63 @@ class SettingsActivity : AppCompatActivity() {
         root.addView(button("Close") { finish() })
 
         refreshAccess()
+        showVoice()
         showLog()
         showCrash()
     }
 
+    /** The voice section is rebuilt rather than patched, so every value is always true. */
+    private fun showVoice() {
+        val box = voiceBox ?: return
+        box.removeAllViews()
+        box.addView(toggle("Start tone (heard you)", NickPrefs.beepStart(this)) { NickPrefs.setBeepStart(this, it); Sounds.start() })
+        box.addView(toggle("Completion tone (done)", NickPrefs.beepDone(this)) { NickPrefs.setBeepDone(this, it); Sounds.done() })
+        box.addView(button("Tone volume: ${NickPrefs.beepVolume(this)}%") {
+            val steps = listOf(20, 40, 60, 80, 100)
+            val next = steps.firstOrNull { it > NickPrefs.beepVolume(this) } ?: steps.first()
+            NickPrefs.setBeepVolume(this, next)
+            Sounds.setVolume(next)
+            Sounds.start()
+            showVoice()
+        })
+        box.addView(button("Conversation window: ${NickPrefs.awakeMs(this) / 1000} s without the name") {
+            val steps = listOf(15_000L, 30_000L, 45_000L, 60_000L, 120_000L, 300_000L)
+            val next = steps.firstOrNull { it > NickPrefs.awakeMs(this) } ?: steps.first()
+            NickPrefs.setAwakeMs(this, next)
+            showVoice()
+        })
+        box.addView(toggle("Wake word required", NickPrefs.wakeRequired(this)) {
+            NickPrefs.setWakeRequired(this, it)
+            showVoice()
+        })
+        box.addView(button("Allow background listening") { battery() })
+    }
+
+    /**
+     * The one Android setting this app cannot set for you.
+     *
+     * Battery optimisation is what turns a working assistant into a dead one on most
+     * phones in India. The system will not let an app opt itself out, so the most an app
+     * can honestly do is ask, once, with the reason attached.
+     */
+    private fun battery() {
+        val power = getSystemService(POWER_SERVICE) as? android.os.PowerManager
+        if (power?.isIgnoringBatteryOptimizations(packageName) == true) {
+            toast("Already exempt — Nick can listen in the background")
+            return
+        }
+        val intent = android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+        intent.data = android.net.Uri.parse("package:$packageName")
+        runCatching { startActivity(intent) }
+            .onFailure {
+                runCatching { startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                toast("Allow Nick Bridge to run in the background")
+            }
+    }
+
     override fun onStart() {
         super.onStart()
+        showVoice()
         refreshAccess()
         showLog()
         versionLine.text = "Installed: ${Updater.installedName(this)} (build ${Updater.installedCode(this)})"
@@ -457,6 +516,15 @@ class SettingsActivity : AppCompatActivity() {
         textSize = 14f
         setPadding(0, 0, 0, 16)
     }
+
+    /** a checkbox, for the settings that are on or off rather than a list of choices */
+    private fun toggle(text: String, on: Boolean, onChange: (Boolean) -> Unit): android.widget.CheckBox =
+        android.widget.CheckBox(this).apply {
+            this.text = text
+            textSize = 15f
+            isChecked = on
+            setOnCheckedChangeListener { _, value -> onChange(value) }
+        }
 
     private fun button(text: String, onClick: () -> Unit) = Button(this).apply {
         this.text = text
