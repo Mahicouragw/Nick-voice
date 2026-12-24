@@ -63,7 +63,7 @@ export interface Planner {
  * the deployment, shown to a person who asked for a song. The list is the whole
  * help: things that work, in the words the person would use.
  */
-const HELP = [
+export const HELP = [
   'Things you can ask for right now:',
   '• "open Instagram"',
   '• "post the latest photo to Instagram with the caption \'sunset\'"',
@@ -173,8 +173,11 @@ export class OfflinePlanner implements Planner {
       };
     }
 
+    // A person who was not understood needs one useful sentence, not a catalogue. The
+    // list of examples is what "help" is for — read out at the end of every failed
+    // sentence it is the thing that makes an assistant feel like a menu.
     return {
-      say: `I'm not sure how to do that one yet.\n${HELP}`,
+      say: `I didn't catch that. Say it again, or say "help" for examples.`,
       source: 'none',
       steps: [],
     };
