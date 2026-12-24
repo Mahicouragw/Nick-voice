@@ -59,6 +59,15 @@
             android:name=".InstallReceiver"
             android:exported="true" />
 
+        <!-- Brings "always listen" back after the phone kills it. -->
+        <receiver
+            android:name=".RestartReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.nick.bridge.voice.RESTART" />
+            </intent-filter>
+        </receiver>
+
         <!-- The hands: reads the tree, injects taps. -->
         <service
             android:name=".NickAccessibilityService"

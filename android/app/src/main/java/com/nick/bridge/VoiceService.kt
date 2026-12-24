@@ -72,6 +72,10 @@ class VoiceService : Service() {
         @Volatile var status: String = "starting"
             private set
 
+        /** What the microphone is doing, for the diagnostics screen only. */
+        @Volatile var diag: String = "no speech yet"
+            private set
+
         fun start(ctx: Context) {
             val intent = Intent(ctx, VoiceService::class.java)
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent) else ctx.startService(intent)
@@ -87,12 +91,22 @@ class VoiceService : Service() {
          * "hey nick", "ok nick", "nick", "నిక్", "निक" — and the recogniser will
          * also produce "hey Nick!", "Hey, Nick" and "hey nicks".
          */
+        /**
+         * The wake word, and everything a recogniser turns it into.
+         *
+         * Speech recognisers do not hear a name, they hear the nearest words in their
+         * dictionary: "nick" comes back as "nike", "knick", "nic", "nicked", "nick's",
+         * "Nikon", and in Indian English often with a leading "hey" or "ok" attached to
+         * it. Every one of those is a person calling their assistant, and refusing them
+         * because of one letter is what "it does not respond" feels like.
+         */
         private val WAKE = Regex(
-            "\\b(?:hey|hay|hi|hello|ok|okay|oi|aro)?[,\\s]*nick(?:s|y)?\\b",
+            "\\b(?:hey|hay|hi|hello|ok|okay|oi|aro|are)?[,\\s\\-]*" +
+                "(?:nick|nic|nik|nike|knick|nyk|nicky|nicki|nicks|nicked|nikki|nikk?y|nikon)(?:'s|s)?\\b",
             RegexOption.IGNORE_CASE,
         )
-        private val WAKE_TELUGU = Regex("నిక్|నిక్కు|నిక్\\s*విను|హే\\s*నిక్")
-        private val WAKE_HINDI = Regex("निक|हे\\s*निक")
+        private val WAKE_TELUGU = Regex("నిక్|నిక్కు|నిక్కీ|నిక్క|హే\\s*నిక్|నిక్\\s*విను|నిక్\\s*బ్రిడ్జ్")
+        private val WAKE_HINDI = Regex("निक|निक्की|निक्क|निकु|हे\\s*निक|निक\\s*ब्रिज")
 
         /** How long one wake covers the sentences that follow it. */
         private const val AWAKE_MS = 25_000L
@@ -172,6 +186,18 @@ class VoiceService : Service() {
     private var failures = 0
 
     /**
+     * When a run must be assumed dead.
+     *
+     * `busy` is cleared by the server's own "done" event — and if that event never
+     * arrives (a cold start that dies, a dropped connection, a proxy that keeps the
+     * socket open and says nothing) then `busy` stayed true, `listen()` returned at its
+     * first line, and the microphone was shut for the rest of the day. Ninety seconds
+     * is longer than any run this app takes and short enough that nothing else can
+     * swallow it.
+     */
+    @Volatile private var busyUntil = 0L
+
+    /**
      * A recogniser that has gone quiet.
      *
      * Android's SpeechRecognizer goes silent in a predictable set of places: after
@@ -185,6 +211,13 @@ class VoiceService : Service() {
         override fun run() {
             if (!keepListening) return
             val quietFor = System.currentTimeMillis() - lastSign
+            if (busy && System.currentTimeMillis() > busyUntil) {
+                // the run never finished: the answer never came, so stop waiting for it
+                note("the server did not answer — listening again")
+                busy = false
+                lastSign = System.currentTimeMillis()
+                resume()
+            }
             if (speaking && System.currentTimeMillis() > speakingUntil) {
                 // the engine never finished, or never started: stop waiting on it
                 note("speech gave no answer — listening again")
@@ -207,6 +240,9 @@ class VoiceService : Service() {
         super.onCreate()
         instance = this
         running = true
+        // a running service *is* the intention: this also migrates the phones that were
+        // listening before the intention was ever stored
+        NickPrefs.setListening(this, true)
         base = NickPrefs.url(this)?.let { AgentHttp.base(it) }
         startForeground(NOTIF, notification("Listening"))
         NickLink.start(this)
@@ -255,8 +291,16 @@ class VoiceService : Service() {
         }
     }
 
+    /** Swiping the app away must not be the same as switching it off. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (NickPrefs.listening(this)) VoiceRestart.schedule(this, 2_000)
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            NickPrefs.setListening(this, false)
+            VoiceRestart.cancel(this)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -273,6 +317,8 @@ class VoiceService : Service() {
         recognizer = null
         runCatching { tts?.stop(); tts?.shutdown() }
         Sounds.release()
+        // the phone killed us, or it was asked to: come back if the person still wants ears
+        VoiceRestart.schedule(this, 5_000)
         io.shutdownNow()
         super.onDestroy()
     }
@@ -298,7 +344,38 @@ class VoiceService : Service() {
     }
 
     private fun resume() {
-        main.postDelayed({ if (keepListening && !busy && !speaking) listen() }, 250)
+        main.postDelayed({ if (keepListening && !busy && !speaking) listen() }, 250 + backoff)
+    }
+
+    /**
+     * Space out the retries on a microphone that is not answering.
+     *
+     * A recogniser that fails in a tight loop — no network, no speech service, another
+     * app holding the microphone — is worse than one that waits: it burns the battery,
+     * trips ERROR_TOO_MANY_REQUESTS, and the phone stays silent anyway. Quiet failures
+     * lengthen the gap up to eight seconds and a successful result resets it.
+     */
+    private var backoff = 0L
+
+    /**
+     * A recogniser that cannot hear the language it was given.
+     *
+     * If the phone is set to Telugu, the recogniser is asked for Telugu — and on phones
+     * without a Telugu model (or without the language pack downloaded) every attempt
+     * ends with no result at all. Nothing in the callback says "wrong language", so the
+     * only signal is a run of empty results, and the cure is to try English, which every
+     * Indian phone recognises and which still contains the wake word.
+     */
+    private var quietStreak = 0
+    @Volatile private var englishFallback = false
+
+    private fun quietFailure() {
+        backoff = if (backoff == 0L) 800 else (backoff * 2).coerceAtMost(8_000)
+    }
+
+    private fun alive() {
+        backoff = 0
+        failures = 0
     }
 
     /** Throw the recogniser away and build a new one — the only cure for a dead one. */
@@ -320,7 +397,7 @@ class VoiceService : Service() {
     private fun intent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
         val chosen = Voice.choice(this@VoiceService)
-        val tag = if (chosen == Voice.Choice.AUTO) Locale.getDefault().toLanguageTag() else chosen.tag
+        val tag = if (englishFallback) "en-IN" else if (chosen == Voice.Choice.AUTO) Locale.getDefault().toLanguageTag() else chosen.tag
         putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, tag)
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
@@ -351,6 +428,11 @@ class VoiceService : Service() {
 
         override fun onResults(results: Bundle?) {
             lastSign = System.currentTimeMillis()
+            alive()
+            quietStreak = 0
+            results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let {
+                diag = "heard: ${it.take(70)}"
+            }
             val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()?.trim().orEmpty()
             if (text.isEmpty()) {
@@ -365,7 +447,17 @@ class VoiceService : Service() {
             when (error) {
                 SpeechRecognizer.ERROR_NO_MATCH,
                 SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                    failures = 0
+                    // not an error in the app's sense: either the room was quiet or the
+                    // recogniser has gone deaf, and only the second one needs a rest
+                    quietStreak++
+                    diag = "heard nothing · ${if (backoff > 0) "retrying in ${backoff / 1000}s" else "listening"}"
+                    if (System.currentTimeMillis() - lastSign > 30_000) quietFailure()
+                    if (quietStreak >= 6 && !englishFallback) {
+                        englishFallback = true
+                        note("trying English recognition")
+                        rebuild()
+                        return
+                    }
                     resume()
                 }
 
@@ -493,6 +585,7 @@ class VoiceService : Service() {
             return
         }
         busy = true
+        busyUntil = System.currentTimeMillis() + 90_000
         Sounds.start()
         saidLang = Voice.tagFor(this, goal)
         note("working: $goal")
@@ -549,6 +642,7 @@ class VoiceService : Service() {
 
             "done" -> {
                 busy = false
+                busyUntil = 0L
                 awakeUntil = System.currentTimeMillis() + AWAKE_MS
                 Sounds.done()
                 note("listening")

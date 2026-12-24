@@ -34,6 +34,8 @@ object Doctor {
         // the identity Android actually compares when it refuses an update
         log("installed key: ${Updater.installedFingerprint(ctx)?.take(16) ?: "unknown"}…")
         log("state: ${NickLink.current()}${NickLink.session?.let { " · session $it" } ?: ""}")
+        log("ears: " + (if (VoiceService.running) "on" else "OFF — press \"Always listen\"") +
+            " · wake word ${if (NickPrefs.wakeRequired(ctx)) "required" else "not required"} · ${VoiceService.diag}")
 
         if (saved == null) {
             log("URL: none saved — press Connect on the first screen")

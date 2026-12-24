@@ -106,4 +106,17 @@ object NickPrefs {
             else -> "wss://" + t.trimEnd('/') + "/bridge"
         }
     }
+
+    /**
+     * Does the person want the microphone on?
+     *
+     * Kept here rather than derived from the service, because the service is exactly
+     * what the phone keeps killing — the intention has to outlive it.
+     */
+    fun listening(ctx: Context): Boolean =
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("listening", false)
+
+    fun setListening(ctx: Context, on: Boolean) {
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("listening", on).apply()
+    }
 }
