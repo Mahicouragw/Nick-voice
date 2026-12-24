@@ -52,6 +52,7 @@ object Doctor {
         // "I pasted the key and it still says no key": this single line answers it
         log("model: " + model(client, base))
         log(keysLine(base))
+        log("last plan: " + lastPlan(client, base))
 
         val token = http(client, "$base/api/bridge/token")
         log("2/3 bridge token: $token" + when {
@@ -86,6 +87,32 @@ object Doctor {
                 val built = if (commit.isBlank()) "" else " · build ${commit}"
                 if (state == "online") "online (${names.joinToString(", ")})$built — the server has a key"
                 else "basic — the server sees NO key$built. Paste GROQ_API_KEY in Render → Environment, then Manual Deploy"
+            }
+        } catch (e: Exception) {
+            "${e.javaClass.simpleName}: ${e.message ?: "no answer"}"
+        }
+    }
+
+    /**
+     * Who answered the last thing that was said — a recipe or the model.
+     *
+     * "It only matches recipes" is a claim about the inside of a process, so the process
+     * says which one ran, and with which words. If this says "recipe" for a sentence
+     * nobody wrote a recipe for, the model never got the instruction.
+     */
+    private fun lastPlan(client: OkHttpClient, base: String): String {
+        return try {
+            client.newCall(Request.Builder().url("$base/api/health").build()).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful || body.isBlank()) return "unknown"
+                val plan = org.json.JSONObject(body).optJSONObject("lastPlan") ?: return "nothing yet — say something first"
+                val by = plan.optString("answeredBy", "?")
+                val goal = plan.optString("goal", "")
+                when (by) {
+                    "model" -> "the model answered “$goal”"
+                    "recipe" -> "a recipe answered “$goal”"
+                    else -> "nothing could answer “$goal” — this is the case to report"
+                }
             }
         } catch (e: Exception) {
             "${e.javaClass.simpleName}: ${e.message ?: "no answer"}"

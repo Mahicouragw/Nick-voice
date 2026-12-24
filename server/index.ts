@@ -74,6 +74,15 @@ const bootedAt = new Date().toISOString();
  */
 let lastModelError: 'auth' | 'quota' | 'model' | null = null;
 
+/**
+ * Who answered the last instruction: a recipe or the model.
+ *
+ * "It only matches recipes" is a claim about the inside of a process, so the process
+ * says which one ran, with the words that were heard. It goes to the diagnostics
+ * screen and nowhere else — a person using the phone never meets it.
+ */
+let lastPlan: { goal: string; answeredBy: 'recipe' | 'model' | 'fallback'; planner: string } | null = null;
+
 function classifyModelError(message: string): 'auth' | 'quota' | 'model' {
   const m = message.toLowerCase();
   if (m.includes('401') || m.includes('403') || m.includes('unauthorized') || m.includes('invalid api key') || m.includes('api key not valid')) return 'auth';
@@ -369,6 +378,7 @@ app.get('/api/health', (_req, res) =>
     uptime: Math.round(process.uptime()),
     model: currentProvider() ? 'online' : 'basic',
     modelError: lastModelError,
+    lastPlan,
     providers: allProviders(providerEnv()).map((p) => p.id),
     commit: (process.env.RENDER_GIT_COMMIT || process.env.GIT_COMMIT || process.env.SOURCE_VERSION || '').slice(0, 7) || null,
     startedAt: bootedAt,
@@ -609,6 +619,7 @@ app.post('/api/run', async (req, res) => {
   let result;
   try {
     result = await runner.run(goal);
+    lastPlan = { goal: goal.slice(0, 120), answeredBy: inner.lastSource, planner: planner.name };
     const lastSaid = result.said.filter(Boolean).join(' ');
     if (lastSaid) {
       s.turns.push({ role: 'agent', text: `(${goal}) ${lastSaid}`.slice(0, 500), at: Date.now() });

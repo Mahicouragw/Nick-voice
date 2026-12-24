@@ -224,6 +224,11 @@ ACTIONS (exact shapes)
 Swipe directions: a finger moving up reveals what is below (content goes down); a finger
 moving left goes to the next page. Use "scroll" for lists, "swipe" for pages, photos and
 stories.
+{"verb":"intent","action":"android.intent.action.SET_ALARM","extras":{"android.intent.extra.alarm.HOUR":6,"android.intent.extra.alarm.MINUTES":30}}   // alarms, timers, settings pages, calendar, anything Android names
+{"verb":"volume","direction":"up"}                              // up|down|mute|unmute|max
+{"verb":"media","control":"next"}                               // play|pause|toggle|next|previous|stop
+{"verb":"global","name":"notifications"}                        // notifications|quicksettings|screenshot|lock|power|recents
+{"verb":"torch","on":true}
 {"verb":"open_app","app":"com.instagram.android"}
 {"verb":"deep_link","url":"instagram://camera"}
 {"verb":"wait","ms":400}
@@ -359,9 +364,44 @@ function isActionLike(a: unknown): a is Action {
  * This is the thing that makes the app usable with zero budget and good with a
  * free key.
  */
+/**
+ * Commands that are one exact, unambiguous instruction.
+ *
+ * These are answered from the recipe list in a millisecond — "volume up", "torch on",
+ * "open YouTube", "scroll down". Everything else is a sentence a person made up, and a
+ * sentence a person made up is the model's job: a recipe that *nearly* matches is how an
+ * assistant ends up doing the wrong thing confidently.
+ */
+const FAST_PATH = new Set([
+  'open_app',
+  'follow.home',
+  'follow.back',
+  'follow.scroll',
+  'follow.swipe',
+  'follow.playPause',
+  'follow.send',
+  'follow.firstResult',
+  'device.look',
+  'device.recents',
+  'volume.set',
+  'media.key',
+  'global.gesture',
+  'torch.set',
+  'alarm.set',
+  'timer.set',
+  'settings.page',
+  'phone.call',
+  'camera.selfie',
+  'camera.video',
+  'scroll.top',
+  'app.close',
+]);
+
 export class HybridPlanner implements Planner {
   name: string;
   canRepair: boolean;
+  /** which planner answered last — shown on the diagnostics screen, never spoken */
+  lastSource: 'recipe' | 'model' | 'fallback' = 'fallback';
   constructor(private recipes: Planner, private model?: Planner) {
     this.canRepair = !!model;
     this.name = model ? `recipes + ${model.name}` : 'offline (recipes)';
@@ -379,19 +419,29 @@ export class HybridPlanner implements Planner {
       }
     }
     const quick = await this.recipes.plan(ctx);
-    if (quick.source === 'recipe') return quick;
+    // a crisp command is answered instantly; anything else goes to the model first, so
+    // that an instruction nobody wrote a recipe for is understood rather than refused
+    if (quick.source === 'recipe' && quick.recipeId && FAST_PATH.has(quick.recipeId)) {
+      this.lastSource = 'recipe';
+      return quick;
+    }
     if (this.model) {
       try {
         const p = await this.model.plan(ctx);
-        if (p.steps.length || p.say) return p;
+        if (p.steps.length || p.say) {
+          this.lastSource = 'model';
+          return p;
+        }
       } catch (err) {
         // Never spoken. A provider's HTTP error is operator information — the reason a
         // key is rejected belongs on the diagnostics screen, not in the person's ear.
         // What they hear is the best thing the recipes and the browser can do.
         console.error('  plan: model call failed —', (err as Error).message);
+        this.lastSource = 'fallback';
         return quick;
       }
     }
+    this.lastSource = quick.steps.length || quick.say ? 'recipe' : 'fallback';
     return quick;
   }
 
