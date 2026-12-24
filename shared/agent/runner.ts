@@ -302,6 +302,26 @@ export class AgentRunner {
       }
 
       if (!res.ok) {
+        /**
+         * Reading the screen back is not the work.
+         *
+         * A plan for "open Instagram" is `open` then `look` — and `look` fails whenever the
+         * accessibility window has not settled yet, which is most of the time on a cold
+         * start. That failure used to travel through `repair()` into `finish(false)`, so the
+         * phone said "something went wrong in the middle of that" **after** Instagram had
+         * already opened. This is the reported bug: the work was done and the app called it
+         * a failure. A read-only step that cannot read is noted and skipped; the mutating
+         * steps decide whether the run worked.
+         */
+        if (['look', 'screenshot', 'wait', 'spotlight'].includes(action.verb)) {
+          this.emit({
+            type: 'thought',
+            text: `could not read the screen back (${res.note}) — that does not change what was done`,
+            at: Date.now(),
+          });
+          if (queue.length === 0) return this.finish(true, undefined);
+          continue;
+        }
         failures++;
         const context: PlanContext = {
           ...ctxBase,

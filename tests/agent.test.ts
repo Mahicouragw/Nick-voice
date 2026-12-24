@@ -1443,3 +1443,92 @@ test('an unknown sentence gets one short line, and "help" gets the examples', as
     assert.ok(String(plan?.say).includes('open Instagram'), `"${ask}" gave nothing to try`);
   }
 });
+
+/**
+ * The work was done; the read-back was not.
+ *
+ * Reported from a phone: "open Instagram" opened Instagram and then said *something went
+ * wrong in the middle of that* — three times. The plan is `open` then `look`, the screen
+ * dump is not always ready, and a failed `look` used to end the run as a failure. A
+ * read-only step that cannot read is bookkeeping, not an outcome.
+ */
+test('a failed look after a successful open is still success', async () => {
+  const device = new SimDevice(initialState());
+  const events: AgentEvent[] = [];
+  let looks = 0;
+  const blind = new Proxy(device, {
+    get(target, prop) {
+      if (prop === 'execute') {
+        return async (action: Action) => {
+          if (action.verb === 'look' || action.verb === 'screenshot') {
+            looks++;
+            const view = target.observe();
+            return { ok: false, note: 'no window yet', changed: false, screen: view, screenHash: hashScreen(view) };
+          }
+          return target.execute(action as never);
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) as unknown as SimDevice;
+
+  const runner = new AgentRunner({
+    device: blind,
+    planner: new OfflinePlanner(),
+    onEvent: (e) => events.push(e),
+    approve: async () => true,
+    memory: [],
+    media: () => device.simState.files,
+  });
+
+  const result = await runner.run('open Instagram');
+  assert.ok(looks > 0, 'the test did not actually exercise the blind read-back');
+  assert.equal(result.ok, true, `a blind look turned a finished job into a failure: ${result.stopped}`);
+  assert.equal(result.stopped, undefined, 'it should not report being stopped');
+  const said = events.filter((e) => e.type === 'assistant').map((e) => e.text).join(' ');
+  assert.match(said, /Done/i, 'it must say it is done when it is done');
+  assert.ok(!/went wrong|not sure/i.test(said), 'and never apologise for work that landed');
+});
+
+/**
+ * A device that throws is retried, not fatal.
+ *
+ * The same transcript had "open Instagram" fail once and the identical command work a
+ * minute later: a bridge timeout racing an app switch. One throw used to escape the loop
+ * and become one generic sentence for the whole command.
+ */
+test('a device that throws once is retried, not reported as a failure', async () => {
+  const device = new SimDevice(initialState());
+  const events: AgentEvent[] = [];
+  let thrown = false;
+  const flaky = new Proxy(device, {
+    get(target, prop) {
+      if (prop === 'execute') {
+        return async (action: Action) => {
+          if (!thrown && action.verb === 'open_app') {
+            thrown = true;
+            throw new Error('socket closed');
+          }
+          return target.execute(action as never);
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) as unknown as SimDevice;
+
+  const runner = new AgentRunner({
+    device: flaky,
+    planner: new OfflinePlanner(),
+    onEvent: (e) => events.push(e),
+    approve: async () => true,
+    memory: [],
+    media: () => device.simState.files,
+  });
+
+  const result = await runner.run('open Instagram');
+  assert.equal(thrown, true, 'the test never threw');
+  assert.equal(result.ok, true, `one transient throw lost the command: ${result.stopped}`);
+  assert.match(device.observe().title, /Instagram/i, 'and Instagram is actually open');
+});

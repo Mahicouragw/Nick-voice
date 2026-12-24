@@ -69,6 +69,12 @@ class VoiceService : Service() {
         @Volatile var running = false
             private set
 
+        /**
+         * "Why is it deaf" in four numbers. The service writes it; Settings and Diagnostics
+         * read it. Without it every report of a silent microphone is a guess.
+         */
+        @Volatile var stats = "no attempts yet"
+
         /** the live service, so the phone can poke it without restarting it */
         @Volatile private var instance: VoiceService? = null
 
@@ -302,7 +308,7 @@ class VoiceService : Service() {
             stopSelf()
             return
         }
-        recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply { setRecognitionListener(listener) }
+        build()
         keepListening = true
         Sounds.setVolume(NickPrefs.beepVolume(this))
         setState(State.IDLE_LISTENING)
@@ -371,16 +377,56 @@ class VoiceService : Service() {
      */
     private fun listen() {
         if (!keepListening || busy) return
-        val r = recognizer ?: return
+        val r = recognizer ?: run { build(); listen(); return }
+        // Google's engine drops its binder after a session; the app that keeps listening
+        // for a day has to hand it a fresh recogniser rather than a stale one.
+        if (sessions >= 5) {
+            discarding()
+            listen()
+            return
+        }
         if (state != State.WAKE_WORD_DETECTED && state != State.WAITING_FOR_NEXT_COMMAND) {
             setState(State.IDLE_LISTENING)
         }
         runCatching { r.cancel() }
         main.postDelayed({
             if (!keepListening || busy || speaking) return@postDelayed
+            tries++
+            startAt = System.currentTimeMillis()
+            sessions++
+            stats = "tries $tries · recognisers $restarts · last ${lastErr}" +
+                if (usingGoogle) " · google" else ""
             runCatching { r.startListening(intent()) }
                 .onFailure { note("microphone: ${it.message}") }
         }, 80)
+    }
+
+    /**
+     * The one fix Android will not let an app perform for itself.
+     *
+     * From Android 11 a microphone is a "while-in-use" permission: a foreground service
+     * that was started from the background is not given the mic, no matter what the
+     * manifest says. If Nick comes back after an OEM kill it can find itself in exactly
+     * that state — running, on screen in the notification, and unable to hear. Nothing can
+     * grant it except a person opening the app, so the notification says so plainly
+     * instead of the app silently pretending to listen.
+     */
+    private fun tapToRestore(title: String) {
+        runCatching {
+            val open = PendingIntent.getActivity(
+                this, 9,
+                Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val n = Notification.Builder(this, CHANNEL)
+                .setContentTitle(title)
+                .setContentText("Android only gives a microphone to an app you have opened.")
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build()
+            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIF + 1, n)
+        }
     }
 
     /** The one place a state changes: it keeps the notification and the diag honest. */
@@ -429,6 +475,26 @@ class VoiceService : Service() {
     private var quietStreak = 0
     @Volatile private var englishFallback = false
 
+    /**
+     * How the ears die, in numbers, so the diagnostics screen can answer "why".
+     *
+     * Every Android guide to always-on `SpeechRecognizer` says the same thing and each of
+     * them says it for a different reason: the recogniser is a *bound service*, and the
+     * binder to it goes stale. Google's engine drops the connection after a session
+     * ("Connection to speech recognition service lost"), a different voice-input service
+     * being selected strands it on error 11 until the app restarts, and a reused instance
+     * then fails every `startListening()` in about six milliseconds — silently, forever.
+     * Reusing one recognizer for a day of listening is the bug; replacing it is the fix.
+     */
+    private var sessions = 0          // listening sessions on the current recogniser
+    private var restarts = 0          // recognisers thrown away since the service started
+    private var tries = 0             // startListening() calls
+    private var startAt = 0L          // when the current startListening() was issued
+    private var heardSinceStart = false // has this service ever produced a transcript
+    private var instantFails = 0      // errors that arrived before any audio could exist
+    private var lastErr = "none"      // the last error, by name
+    @Volatile private var usingGoogle = false  // pinned to Speech services by Google
+
     private fun quietFailure() {
         backoff = if (backoff == 0L) 800 else (backoff * 2).coerceAtMost(8_000)
     }
@@ -441,17 +507,78 @@ class VoiceService : Service() {
     /** Throw the recogniser away and build a new one — the only cure for a dead one. */
     private fun rebuild() {
         if (!keepListening) return
+        discarding()
+        listen()
+    }
+
+    private fun discarding() {
         runCatching { recognizer?.cancel() }
         runCatching { recognizer?.destroy() }
-        recognizer = runCatching {
-            SpeechRecognizer.createSpeechRecognizer(this).apply { setRecognitionListener(listener) }
-        }.getOrNull()
+        recognizer = null
+        sessions = 0
+        restarts++
         lastSign = System.currentTimeMillis()
-        if (recognizer == null) {
-            main.postDelayed({ rebuild() }, 2_000)
+    }
+
+    /**
+     * Build the recogniser, and pick the right one when the phone picked a broken one.
+     *
+     * Android 12 shipped "Android System Intelligence" (`AiAiSpeechRecognition`) as a
+     * speech-input service that does not actually implement `SpeechRecognizer`: it answers
+     * every `startListening()` with ERROR_CLIENT in a few milliseconds. It can become the
+     * default on its own after an upgrade. Two instant failures is that signature, and the
+     * cure the platform gives us is to name the service we want instead of taking the
+     * default — Speech services by Google, which is on essentially every phone that can
+     * recognise Indian languages at all.
+     */
+    private fun build() {
+        recognizer = null
+        val fresh = runCatching {
+            if (usingGoogle) {
+                SpeechRecognizer.createSpeechRecognizer(
+                    this,
+                    android.content.ComponentName(
+                        "com.google.android.tts",
+                        "com.google.android.apps.speech.tts.googletts.service.GoogleTTSRecognitionService",
+                    ),
+                )
+            } else {
+                SpeechRecognizer.createSpeechRecognizer(this)
+            }
+        }.getOrNull()
+
+        if (fresh == null && !usingGoogle) {
+            usingGoogle = true
+            build()
             return
         }
-        listen()
+        if (fresh == null) {
+            note("this phone has no speech recogniser")
+            main.postDelayed({ if (keepListening) build() }, 5_000)
+            return
+        }
+        recognizer = fresh
+        runCatching { fresh.setRecognitionListener(listener) }
+        sessions = 0
+        lastSign = System.currentTimeMillis()
+        diag = "ears open · restarts $restarts" + if (usingGoogle) " · google" else ""
+    }
+
+    private fun errorName(code: Int): String = when (code) {
+        1 -> "network"
+        2 -> "network timeout"
+        3 -> "audio"
+        4 -> "server"
+        5 -> "client"
+        6 -> "speech timeout"
+        7 -> "no match"
+        8 -> "recogniser busy"
+        9 -> "permission"
+        10 -> "too many requests"
+        11 -> "server disconnected"
+        12 -> "language unavailable"
+        13 -> "language not supported"
+        else -> "error $code"
     }
 
     private fun intent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -488,6 +615,7 @@ class VoiceService : Service() {
 
         override fun onResults(results: Bundle?) {
             lastSign = System.currentTimeMillis()
+            heardSinceStart = true
             alive()
             quietStreak = 0
             results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let {
@@ -503,6 +631,9 @@ class VoiceService : Service() {
         }
 
         override fun onError(error: Int) {
+            val instant = System.currentTimeMillis() - startAt < 250
+            lastErr = errorName(error)
+            diag = "last: $lastErr" + if (usingGoogle) " · google" else ""
             lastSign = System.currentTimeMillis()
             when (error) {
                 SpeechRecognizer.ERROR_NO_MATCH,
@@ -511,7 +642,7 @@ class VoiceService : Service() {
                     // recogniser has gone deaf, and only the second one needs a rest
                     quietStreak++
                     diag = "heard nothing · ${if (backoff > 0) "retrying in ${backoff / 1000}s" else "listening"}"
-                    if (System.currentTimeMillis() - lastSign > 30_000) quietFailure()
+                    if (!heardSinceStart && quietStreak % 4 == 3) main.post { rebuild() }
                     if (quietStreak >= 6 && !englishFallback) {
                         englishFallback = true
                         note("trying English recognition")
@@ -523,8 +654,39 @@ class VoiceService : Service() {
 
                 // "busy" and "client" both mean the recogniser is in a state it will
                 // not leave by itself; a few in a row and it is replaced
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                // 8: another app or our own last session still holds the microphone.
+                // 5/11: the binder to the speech service is gone. 5 or 11 *instantly*, before
+                // any audio could exist, means the recogniser itself is dead — waiting and
+                // retrying on it is what makes an app look deaf for hours.
                 SpeechRecognizer.ERROR_CLIENT -> {
+                    failures++
+                    if (instant) {
+                        instantFails++
+                        // two instant client errors: the default voice-input service on this
+                        // phone does not implement SpeechRecognizer (Android System
+                        // Intelligence does exactly this). Naming Google's service is the
+                        // documented way out, and it costs one restart to find out.
+                        if (instantFails >= 2 && !usingGoogle) {
+                            usingGoogle = true
+                            instantFails = 0
+                            note("this phone's voice input does not work — using Google's")
+                        }
+                        discarding()
+                        main.postDelayed({ listen() }, 300)
+                    } else {
+                        discarding()
+                        main.postDelayed({ listen() }, 600)
+                    }
+                }
+
+                // 11 (API 31+): the speech service dropped the connection. The instance
+                // will never recover; a new one will.
+                SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> {
+                    discarding()
+                    main.postDelayed({ listen() }, if (instant) 300 else 900)
+                }
+
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
                     failures++
                     if (failures >= 3) {
                         failures = 0
@@ -535,8 +697,20 @@ class VoiceService : Service() {
                 }
 
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                    // Android 11+ will not hand a microphone to a foreground service that was
+                    // started from the background ("while-in-use" permission). It is not a
+                    // setting the app can turn on by itself; a tap on the app can.
                     note("microphone permission is off — Settings → Access → Microphone")
+                    tapToRestore("Tap to give Nick the microphone")
                     stopSelf()
+                }
+
+                // 3: the audio input is being held by something else — a call, a video, a
+                // recorder. Wait it out instead of hammering the device.
+                SpeechRecognizer.ERROR_AUDIO -> {
+                    quietFailure()
+                    diag = "microphone busy — waiting ${backoff / 1000}s"
+                    main.postDelayed({ listen() }, backoff.coerceAtLeast(1_000))
                 }
 
                 SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> main.postDelayed({ resume() }, 3_000)
@@ -791,6 +965,14 @@ class VoiceService : Service() {
 
     /* ---------------------------------------------------------- notification */
 
+    /**
+     * The notification is the only window onto the ears while another app is in front.
+     *
+     * So it carries the numbers, not just a mood: how many times the microphone was
+     * started, how many recognisers were thrown away, and the name of the last error. A
+     * screenshot of one notification then says exactly why a phone went deaf, instead of
+     * "it does not respond".
+     */
     private fun note(text: String) {
         status = text
         if (running) {
@@ -828,6 +1010,8 @@ class VoiceService : Service() {
         return builder
             .setContentTitle("Nick is listening")
             .setContentText(text)
+            // one line of evidence under the mood, readable from any app
+            .setSubText(if (stats.startsWith("no attempts")) "waiting for the first try" else stats)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
             .setContentIntent(open)
