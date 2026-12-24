@@ -39,6 +39,15 @@ android {
         buildConfigField("String", "DEFAULT_TOKEN", "\"$defaultToken\"")
         // where "check for updates" looks — the same repo the APK is built from
         buildConfigField("String", "GITHUB_REPO", "\"Mahicouragw/Nick-voice\"")
+
+        /**
+         * Phones only, and only the two ARM ABIs — this is the difference between a 100 MB
+         * update and a 50 MB one. The speech model's native library used to be packed for
+         * x86 and x86_64 as well, which no phone can use, and the model's text files were
+         * being stored uncompressed: 30 MB of English dictionary that compresses to a
+         * third of that on its own.
+         */
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     signingConfigs {
@@ -98,16 +107,7 @@ android {
         viewBinding = false
         buildConfig = true
     }
-    packaging {
-        resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
-        // Vosk ships a native library for every ABI; we build for phones only.
-        jniLibs.useLegacyPackaging = false
-    }
-    // The model is read from assets and copied once at first run; compressing it would
-    // only make that first copy slower.
-    androidResources {
-        noCompress += listOf("mdl", "fst", "ark", "mat", "dubm", "int", "txt", "conf", "json")
-    }
+    packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
 
 dependencies {
