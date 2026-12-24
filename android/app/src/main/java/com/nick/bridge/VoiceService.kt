@@ -72,6 +72,10 @@ class VoiceService : Service() {
         @Volatile var status: String = "starting"
             private set
 
+        /** What the microphone is doing, for the diagnostics screen only. */
+        @Volatile var diag: String = "no speech yet"
+            private set
+
         fun start(ctx: Context) {
             val intent = Intent(ctx, VoiceService::class.java)
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent) else ctx.startService(intent)
@@ -192,10 +196,6 @@ class VoiceService : Service() {
      * swallow it.
      */
     @Volatile private var busyUntil = 0L
-
-    /** how it is going, for the diagnostics screen only */
-    @Volatile var diag: String = "no speech yet"
-        private set
 
     /**
      * A recogniser that has gone quiet.
