@@ -48,6 +48,26 @@ class VoiceService : Service() {
         @Volatile var running = false
             private set
 
+        /** the live service, so the phone can poke it without restarting it */
+        @Volatile private var instance: VoiceService? = null
+
+        /**
+         * "Listen again" — from somewhere else.
+         *
+         * The microphone does not survive another app taking it, but the phone tells us
+         * when the screen changes: every app switch is a fresh chance to re-arm. This is
+         * how "it worked in Instagram and then stopped" stops happening — the switch
+         * itself is the reminder.
+         */
+        fun kick(reason: String) {
+            val service = instance ?: return
+            service.main.post {
+                if (!service.keepListening || service.busy) return@post
+                service.note(reason)
+                service.rebuild()
+            }
+        }
+
         /** What the notification says right now, so the shade is not a mystery. */
         @Volatile var status: String = "starting"
             private set
@@ -185,6 +205,7 @@ class VoiceService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         running = true
         base = NickPrefs.url(this)?.let { AgentHttp.base(it) }
         startForeground(NOTIF, notification("Listening"))
@@ -214,6 +235,24 @@ class VoiceService : Service() {
         keepListening = true
         listen()
         main.postDelayed(watchdog, 6_000)
+
+        // A phone that was in a pocket, a locked screen, a call that ended: the moment
+        // the person is back in front of it is the moment to be listening again.
+        runCatching {
+            registerReceiver(
+                object : android.content.BroadcastReceiver() {
+                    override fun onReceive(ctx: Context?, intent: Intent?) {
+                        if (intent?.action == Intent.ACTION_USER_PRESENT) {
+                            main.postDelayed({ if (keepListening && !busy && !speaking) rebuild() }, 900)
+                        }
+                    }
+                },
+                android.content.IntentFilter().apply {
+                    addAction(Intent.ACTION_USER_PRESENT)
+                    addAction(Intent.ACTION_SCREEN_ON)
+                },
+            )
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -228,6 +267,7 @@ class VoiceService : Service() {
 
     override fun onDestroy() {
         running = false
+        if (instance === this) instance = null
         keepListening = false
         runCatching { recognizer?.destroy() }
         recognizer = null

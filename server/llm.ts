@@ -467,7 +467,10 @@ async function requestOnce(
           authorization: `Bearer ${cfg.apiKey}`,
         },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(opts.timeoutMs ?? 45000),
+        // Twenty seconds, not forty-five: with four providers configured, a dead one at
+        // the front of the chain used to cost three minutes before the working one was
+        // reached. A person reads three minutes as "it does not work".
+        signal: AbortSignal.timeout(opts.timeoutMs ?? 20000),
       });
     } catch (err) {
       const e = err as Error;

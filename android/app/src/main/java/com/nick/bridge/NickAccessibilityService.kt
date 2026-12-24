@@ -50,6 +50,16 @@ class NickAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // every app switch, dialog and screen change is a chance the microphone was
+        // taken from us and never given back; re-arm it (throttled, and only while the
+        // person has listening switched on)
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val now = System.currentTimeMillis()
+            if (now - lastKick > 3_000) {
+                lastKick = now
+                if (VoiceService.running) VoiceService.kick("listening")
+            }
+        }
         val pkg = event?.packageName?.toString() ?: return
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             lastTitle = event.className?.toString()?.substringAfterLast('.') ?: pkg
@@ -135,6 +145,9 @@ class NickAccessibilityService : AccessibilityService() {
     }
 
     /* -------------------------------------------------------------- targets */
+
+    /** throttles the microphone nudge: window events arrive in bursts of five or ten */
+    private var lastKick = 0L
 
     private fun resolve(target: JSONObject?): AccessibilityNodeInfo? {
         if (target == null) return null

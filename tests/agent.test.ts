@@ -1323,3 +1323,63 @@ test('send, contacts, video and one-word settings pages', async () => {
     if (page?.verb === 'intent') assert.equal(page.action, action);
   }
 });
+
+/**
+ * The instruction, not the recipe.
+ *
+ * A recipe that *nearly* matches is how an assistant does the wrong thing confidently:
+ * "send the video to Ravi on WhatsApp and tell him it is late" is not the WhatsApp
+ * recipe, and answering it from the recipe list would drop half the sentence. The model
+ * gets every sentence that is not a crisp one-word command; the recipe list stays the
+ * fast path for the commands that are.
+ */
+test('the model answers anything that is not a crisp command', async () => {
+  const { HybridPlanner, OfflinePlanner } = await import('../shared/agent/planner.ts');
+
+  const asked: string[] = [];
+  const model = {
+    name: 'test model',
+    canRepair: true,
+    async plan(ctx: { goal: string }) {
+      asked.push(ctx.goal);
+      return { say: 'Understood.', steps: [{ verb: 'key', key: 'home' }], source: 'llm' as const };
+    },
+    async repair() {
+      return null;
+    },
+  };
+
+  const planner = new HybridPlanner(new OfflinePlanner(), model as never);
+
+  // a crisp command is answered instantly, and the model is not woken up for it
+  const quick = await planner.plan({ goal: 'volume up' } as never);
+  assert.equal(quick.recipeId, 'volume.set');
+  assert.equal(asked.length, 0, 'a one-word command was sent to the model');
+  assert.equal(planner.lastSource, 'recipe');
+
+  // a sentence nobody wrote a recipe for belongs to the model
+  const sentence = 'send the video to Ravi on WhatsApp and tell him it is late';
+  const plan = await planner.plan({ goal: sentence } as never);
+  assert.equal(plan.say, 'Understood.');
+  assert.deepEqual(asked, [sentence]);
+  assert.equal(planner.lastSource, 'model');
+
+  // and when the model cannot answer, the recipe answer is still there
+  const broken = {
+    name: 'broken',
+    canRepair: false,
+    async plan(): Promise<never> {
+      throw new Error('network down');
+    },
+    async repair() {
+      return null;
+    },
+  };
+  const degraded = new HybridPlanner(new OfflinePlanner(), broken as never);
+  const fallback = await degraded.plan({ goal: 'send the video to Ravi on whatsapp' } as never);
+  assert.ok(fallback, 'a failed model must still produce an answer');
+  assert.equal(degraded.lastSource, 'fallback', 'a failed model should be reported as such');
+  // a crisp command does not depend on the model at all
+  const still = await degraded.plan({ goal: 'torch on' } as never);
+  assert.equal(still.recipeId, 'torch.set', 'a working recipe was lost with the model');
+});
