@@ -166,6 +166,8 @@ class MainActivity : AppCompatActivity() {
 
         bAlways.setOnClickListener {
             if (VoiceService.running) {
+                NickPrefs.setListening(this, false)
+                VoiceRestart.cancel(this)
                 VoiceService.stop(this)
                 bAlways.text = "👂 Always listen (works in any app)"
                 toast("Stopped listening")
@@ -181,7 +183,9 @@ class MainActivity : AppCompatActivity() {
                 permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
                 return@setOnClickListener
             }
+            NickPrefs.setListening(this, true)
             VoiceService.start(this)
+            VoiceRestart.cancel(this)
             bAlways.text = "⏹ Stop listening"
             toast("Listening — say “Hey Nick …”, and “stop” to finish")
         }
@@ -253,6 +257,11 @@ class MainActivity : AppCompatActivity() {
         // the service can stop itself ("stop" was spoken, permission revoked):
         // a button that lies about the microphone is worse than no button
         runCatching { alwaysButton?.text = if (VoiceService.running) "⏹ Stop listening" else "👂 Always listen (works in any app)" }
+        // "always listen" is an intention, not a service state: if the phone killed the
+        // service while the app was closed, opening the app puts it back
+        if (NickPrefs.listening(this) && !VoiceService.running && NickPrefs.url(this) != null) {
+            runCatching { VoiceService.start(this) }
+        }
         if (NickPrefs.url(this) != null) NickLink.start(this)
         // screen capture re-arms itself when a consent from this run is known
         if (!ScreenCaptureService.isRunning() && ScreenCaptureService.hasConsent()) {
