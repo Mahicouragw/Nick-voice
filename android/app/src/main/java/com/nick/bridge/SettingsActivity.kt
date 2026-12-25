@@ -34,6 +34,7 @@ class SettingsActivity : AppCompatActivity() {
 
     private val io = Executors.newSingleThreadExecutor()
 
+    private lateinit var aiLine: TextView
     private lateinit var versionLine: TextView
     private lateinit var noteLine: TextView
     private lateinit var progress: ProgressBar
@@ -134,6 +135,13 @@ class SettingsActivity : AppCompatActivity() {
         root.addView(voiceBox)
 
         /* ------------------------------------------------------------- server */
+
+        /* ---------------------------------------------------------------- brain */
+
+        root.addView(sectionTitle("The AI"))
+        aiLine = paragraph("Checking…")
+        root.addView(aiLine)
+        root.addView(button("Check the AI") { checkAi() })
 
         root.addView(sectionTitle("Server"))
         root.addView(paragraph(NickPrefs.url(this) ?: "no server saved"))
@@ -312,9 +320,48 @@ class SettingsActivity : AppCompatActivity() {
         toast("Settings → Apps → Nick Bridge → allow autostart / background activity")
     }
 
+    /**
+     * One line, one tap: is the brain there?
+     *
+     * "It only does the recipes" has three causes — no key, a key the provider refuses, a
+     * budget that ran out — and they were indistinguishable from the phone. The server now
+     * answers with which one it is, and this shows it without a log, without a URL and
+     * without ever showing key material.
+     */
+    private fun checkAi() {
+        val saved = NickPrefs.url(this) ?: run { aiLine.text = "No server saved yet."; return }
+        aiLine.text = "Asking the server…"
+        io.execute {
+            val base = AgentHttp.base(saved)
+            val answer = try {
+                val client = okhttp3.OkHttpClient.Builder()
+                    .connectTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                client.newCall(okhttp3.Request.Builder().url("$base/api/health").build()).execute().use { r ->
+                    val body = r.body?.string().orEmpty()
+                    if (!r.isSuccessful || body.isBlank()) return@use "The server did not answer."
+                    val ai = org.json.JSONObject(body).optJSONObject("ai")
+                        ?: return@use "This server build is old — redeploy it."
+                    if (!ai.optBoolean("configured", false)) {
+                        "No AI key has reached the server. Set GEMINI_API_KEY (free) in Render, then Manual Deploy."
+                    } else {
+                        val hint = ai.optString("hint", "")
+                        "AI: ${ai.optString("provider")} · ${ai.optString("model")}" +
+                            if (hint.isBlank()) " · working" else " · $hint"
+                    }
+                }
+            } catch (e: Exception) {
+                "Could not reach the server: ${e.javaClass.simpleName}"
+            }
+            runOnUiThread { aiLine.text = answer }
+        }
+    }
+
     override fun onStart() {
         super.onStart()
         showVoice()
+        checkAi()
         refreshAccess()
         showLog()
         versionLine.text = "Installed: ${Updater.installedName(this)} (build ${Updater.installedCode(this)})"
