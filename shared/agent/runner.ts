@@ -73,6 +73,9 @@ export interface RunResult {
 
 let confirmSeq = 0;
 
+/** Steps that only read the phone: they cannot be "stuck", and repeating them is harmless. */
+const READ_ONLY = ['look', 'screenshot', 'wait', 'spotlight', 'camera', 'say'];
+
 export class AgentRunner {
   private audit: AuditEntry[] = [];
   private applied: Action[] = [];
@@ -80,6 +83,8 @@ export class AgentRunner {
   private steps = 0;
   private said: string[] = [];
   private screen: Screen;
+  private lastActionKey = '';
+  private lastActionStalled = false;
   /** the last picture the device attached, if any */
   private lastFrame?: { dataUrl: string; source: 'screen' | 'camera' };
   /** one vision turn per run: a frame is a cost, not a habit */
@@ -117,6 +122,13 @@ export class AgentRunner {
     // `look`/`wait` are the model asking to see the result of what it just did. A camera
     // frame is answered inside the same turn, and the rest are bookkeeping.
     const checkpoint = !!last && ['look', 'wait'].includes(last.verb);
+    /**
+     * A step that ran and changed nothing is also a checkpoint — the most useful one.
+     *
+     * "Play" tapped on a screen that did not move is information, not progress, and the model
+     * is the only thing that can pick a different row. Without this the run ends happily on a
+     * tap that did nothing, which is the transcript's "Nick: Playing Motivation Mix now."
+     */
     return checkpoint && !!this.applied.length && !name.startsWith('offline');
   }
 
@@ -206,7 +218,21 @@ export class AgentRunner {
         // call to be told "nothing left".
         if (this.continuations >= AgentRunner.MAX_CONTINUATIONS || !this.canReplan()) break;
         const more = await this.nextSteps(ctxBase).catch(() => null);
-        if (!more?.length) break;
+        if (!more?.length) {
+          /**
+           * The dead end: the last thing that ran changed nothing, and nothing is left.
+           *
+           * "Play" tapped on a screen that did not move, four times, each announced as
+           * progress. If the plan is exhausted and the last real step left the screen exactly
+           * as it was, this did not work — and saying so is the whole difference between an
+           * assistant and a machine that narrates.
+           */
+          if (this.lastActionStalled) {
+            this.say('That button is not doing what it says. Tell me what you want and I will find another way.');
+            return this.finish(false, 'the screen stopped moving');
+          }
+          break;
+        }
         this.continuations++;
         queue = more;
       }
@@ -248,6 +274,44 @@ export class AgentRunner {
           failures++;
         }
         continue;
+      }
+
+      /**
+       * A tap with no name is not a tap.
+       *
+       * The transcript is full of them: `▸ tap ""`, spoken as "Done - tapped ""." A model
+       * asked to tap something that is not on the screen will happily emit a target with an
+       * empty label rather than admit it cannot see the control - and the phone then reports
+       * a successful tap that never happened. Refusing here costs one step and keeps every
+       * spoken sentence true.
+       */
+      if (['tap', 'long_press', 'select', 'spotlight'].includes(action.verb)) {
+        const target = (action as { target?: { label?: string } }).target;
+        const named = (target?.label ?? '').trim();
+        const pointed = target && Number.isFinite((target as { x?: number }).x) && Number.isFinite((target as { y?: number }).y);
+        if (!named && !pointed) {
+          const note = 'that control has no name on the screen, so I did not tap it';
+          this.emit({ type: 'thought', text: note, at: Date.now() });
+          this.audit.push({ at: Date.now(), verb: action.verb, detail: `tap (no label)`, ok: false, note, screenHash: hashScreen(this.screen) });
+          continue;
+        }
+      }
+
+      /**
+       * The same tap, twice, on a screen that did not move.
+       *
+       * "Play" was tapped four times in a row in the transcript, each time announced as
+       * progress. Two identical attempts that both left the screen unchanged means the
+       * control is not doing what the name suggests, and a third attempt is just noise.
+       */
+      const key = describeAction(action);
+      const readOnly = READ_ONLY.includes(action.verb);
+      if (!readOnly && key === this.lastActionKey && this.lastActionStalled) {
+        const note = `“${key}” did nothing the last time either, so I stopped instead of tapping it again`;
+        this.emit({ type: 'thought', text: note, at: Date.now() });
+        this.say('That button is not doing what it says. Tell me what you want and I will find another way.');
+        this.audit.push({ at: Date.now(), verb: action.verb, detail: key, ok: false, note, screenHash: hashScreen(this.screen) });
+        return this.finish(false, 'the screen stopped moving');
       }
 
       // ---- guide mode: point instead of act -------------------------------
@@ -320,6 +384,9 @@ export class AgentRunner {
       this.record(action, res);
       this.emit({ type: 'observation', observation: res, text: res.note, at: Date.now() });
       if (res.changed) this.emit({ type: 'screen', screen: res.screen, at: Date.now() });
+      // remembered for the guard above: an action that changed nothing, and what it was
+      this.lastActionKey = describeAction(action);
+      this.lastActionStalled = !res.ok || res.changed === false;
 
       // A frame is worth one extra turn: this is the moment the agent can
       // actually see instead of predicting what the screen looks like. Without
@@ -420,6 +487,7 @@ export class AgentRunner {
       ok: res.ok,
       note: res.note,
       screenHash: res.screenHash ?? hashScreen(this.screen),
+      changed: res.changed,
     });
   }
 

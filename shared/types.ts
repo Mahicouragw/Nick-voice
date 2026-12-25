@@ -179,6 +179,8 @@ export interface AuditEntry {
   note: string;
   screenHash: string;
   recipe?: string;
+  /** did the screen move? — an accepted tap that changes nothing is not progress */
+  changed?: boolean;
 }
 
 export interface AgentEvent {

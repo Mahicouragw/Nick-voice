@@ -903,7 +903,7 @@ test('call, whatsapp, mail and spotify resolve offline, and "play" is not a game
   assert.equal(draft?.recipeId, 'gmail.draft');
   assert.equal((draft!.steps[0] as { url: string }).url, 'mailto:a@b.com?subject=dinner&body=see%20you%20at%208');
 
-  assert.equal(matchRecipe('play lofi on spotify', ctx)?.recipeId, 'spotify.search');
+  assert.equal(matchRecipe('play lofi on spotify', ctx)?.recipeId, 'spotify.play');
   assert.equal(matchRecipe('play tic tac toe', ctx)?.recipeId, 'games.ticTacToe');
   assert.equal(matchRecipe('open youtube and play lofi beats', ctx)?.recipeId, 'youtube.play');
 
@@ -987,7 +987,7 @@ test('Telugu, Hindi and mixed sentences reach the same recipes as English', asyn
   }
 
   // English is untouched
-  assert.equal(matchRecipe('play lofi on spotify', ctx)?.recipeId, 'spotify.search');
+  assert.equal(matchRecipe('play lofi on spotify', ctx)?.recipeId, 'spotify.play');
   assert.equal(matchRecipe('play tic tac toe', ctx)?.recipeId, 'games.ticTacToe');
 });
 
@@ -1680,4 +1680,129 @@ test('a connection failure is classified as unreachable, not as a model name', a
 
   // and a real 404 still is one
   assert.equal(isModelProblem('404: models/gemini-9 is not available to new users'), true);
+});
+
+/* ------------------------------------------------- honesty under a bad plan */
+
+/**
+ * `▸ tap ""` was in the transcript eleven times, spoken as "Done — tapped "".".
+ *
+ * A model that cannot see the control emits an empty target instead of admitting it, and the
+ * phone then reports a successful tap that never happened. The runtime refuses those now.
+ */
+test('a tap with no name is refused instead of reported as done', async () => {
+  const device = new SimDevice(initialState());
+  const events: AgentEvent[] = [];
+  const planner = {
+    name: 'spy',
+    canRepair: false,
+    repair: async () => null,
+    plan: async () => ({
+      say: 'Tapping it.',
+      source: 'llm' as const,
+      steps: [
+        { verb: 'tap', target: { label: '' } },
+        { verb: 'tap', target: { label: '   ' } },
+        { verb: 'look' },
+      ] as Action[],
+    }),
+  };
+
+  const res = await new AgentRunner({
+    device,
+    planner: planner as never,
+    onEvent: (e) => events.push(e),
+    approve: async () => true,
+    memory: [],
+    media: () => device.simState.files,
+  }).run('tap the thing');
+
+  assert.equal(verbs(events).length, 1, 'only the look reached the device');
+  assert.ok(
+    events.some((e) => e.type === 'thought' && /has no name/.test(e.text ?? '')),
+    'it says why it refused',
+  );
+  assert.ok(
+    !res.said.some((line) => /tapped ""/.test(line)),
+    'nothing claims to have tapped an unnamed control',
+  );
+});
+
+/**
+ * "Play" four times in a row, each announced as progress, on a screen that never moved.
+ * Two identical attempts that both leave the screen unchanged is the point to stop.
+ */
+test('the same tap on a screen that does not move stops instead of looping', async () => {
+  const device = new SimDevice(initialState());
+  const events: AgentEvent[] = [];
+  let executed = 0;
+
+  const still = async (action: Action) => {
+    if (action.verb === 'tap') executed++;
+    const screen = await device.execute({ verb: 'look' } as Action);
+    // a tap that is accepted and changes nothing at all — the "Play" that is not Play
+    return { ...screen, ok: true, changed: false, note: 'tapped "Play"' };
+  };
+  // everything else stays the real simulator
+  const stillDevice = new Proxy(device, {
+    get: (target, prop, receiver) => (prop === 'execute' ? still : Reflect.get(target, prop, receiver)),
+  });
+
+  const planner = {
+    name: 'spy',
+    canRepair: false,
+    repair: async () => null,
+    plan: async () => ({
+      say: 'Playing it now.',
+      source: 'llm' as const,
+      steps: [
+        { verb: 'tap', target: { label: 'Play' } },
+        { verb: 'tap', target: { label: 'Play' } },
+        { verb: 'tap', target: { label: 'Play' } },
+      ] as Action[],
+    }),
+  };
+
+  const res = await new AgentRunner({
+    device: stillDevice as never,
+    planner: planner as never,
+    onEvent: (e) => events.push(e),
+    approve: async () => true,
+    memory: [],
+    media: () => device.simState.files,
+  }).run('play it');
+
+  assert.equal(executed, 1, 'it tried once, not four times');
+  assert.equal(res.ok, false);
+  assert.equal(res.stopped, 'the screen stopped moving');
+  assert.ok(res.said.some((line) => /not doing what it says/i.test(line)), 'and says so out loud');
+});
+
+/**
+ * "open Spotify and play motivation mix" and "play Telugu Christmas songs" both have to end up
+ * with the words actually typed into Spotify — the transcript shows the word "Search" being
+ * tapped instead, forever.
+ */
+test('playing something on Spotify types the words rather than tapping Search', () => {
+  const ctx = { media: [] };
+
+  for (const [text, query] of [
+    ['open Spotify and play motivation mix', 'motivation mix'],
+    ['open a Spotify and play motivation mix', 'motivation mix'],
+    ['play Telugu Christmas songs', 'Telugu Christmas songs'],
+    ['play lofi on spotify', 'lofi'],
+  ] as const) {
+    const plan = matchRecipe(text, ctx);
+    assert.equal(plan?.recipeId, 'spotify.play', `"${text}" is a Spotify play`);
+    const url = plan!.steps.find((a) => a.verb === 'deep_link');
+    assert.ok(url, `"${text}" carries a deep link that fills the search box`);
+    assert.ok(
+      decodeURIComponent((url as { url: string }).url).includes(query),
+      `"${text}" searches for "${query}"`,
+    );
+    assert.ok(
+      plan!.steps.some((a) => a.verb === 'look'),
+      'and looks at the results before claiming anything played',
+    );
+  }
 });
