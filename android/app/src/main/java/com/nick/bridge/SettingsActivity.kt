@@ -239,6 +239,12 @@ class SettingsActivity : AppCompatActivity() {
                 setPadding(0, 0, 0, 10)
             },
         )
+        box.addView(
+            toggle("Say \"Yes?\" when called", NickPrefs.speakAck(this)) {
+                NickPrefs.setSpeakAck(this, it)
+                if (it) VoiceService.sayForTest(this, acknowledgement())
+            },
+        )
         box.addView(toggle("Wake word required", NickPrefs.wakeRequired(this)) {
             NickPrefs.setWakeRequired(this, it)
             showVoice()
@@ -267,6 +273,13 @@ class SettingsActivity : AppCompatActivity() {
                 runCatching { startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
                 toast("Allow Nick Bridge to run in the background")
             }
+    }
+
+    /** The same word the service says, so the toggle can be heard before it is relied on. */
+    private fun acknowledgement(): String = when (java.util.Locale.getDefault().language) {
+        "te" -> "చెప్పండి"
+        "hi" -> "हाँ, बोलिए"
+        else -> "Yes?"
     }
 
     /**
@@ -573,12 +586,19 @@ class SettingsActivity : AppCompatActivity() {
             this.text = text
             textSize = 15f
             isChecked = on
-            setOnCheckedChangeListener { _, value -> onChange(value) }
+            // TalkBack reads a switch as "on/off" and then the label; the state is part of
+            // the sentence so a blind user never has to hunt for it.
+            contentDescription = "$text — ${if (on) "on" else "off"}"
+            setOnCheckedChangeListener { _, value ->
+                contentDescription = "$text — ${if (value) "on" else "off"}"
+                onChange(value)
+            }
         }
 
     private fun button(text: String, onClick: () -> Unit) = Button(this).apply {
         this.text = text
         isAllCaps = false
+        contentDescription = text
         setOnClickListener { onClick() }
     }
 

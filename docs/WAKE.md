@@ -89,3 +89,40 @@ Exactly one owner, always. The invariant, in order:
 No key, no account, no quota, no network. The model is copied out of the APK into the app's
 private storage on first use, with a version marker written **last**, so an interrupted
 copy is redone instead of being mistaken for a bad model.
+
+## The engine after this build (0.3.23) — and the honest answer about sherpa-onnx
+
+Asked again for the best free engine, so the comparison was redone properly:
+
+| engine | licence | hears "Nick" | size | verdict |
+|---|---|---|---|---|
+| **sherpa-onnx KWS** | Apache-2.0 | yes, open vocabulary | ~4 MB int8 | the best engine for continuous listening |
+| openWakeWord | Apache-2.0 code, **pretrained models CC-BY-NC-SA** | fixed phrases only | ~1 MB | needs a training run per phrase |
+| Porcupine | no longer free for custom words | yes | small | licensing fails the requirement |
+| Vosk grammar mode | Apache-2.0 | yes | ~36 MB | what ships today |
+
+**Why sherpa-onnx is not in this build.** Its Android KWS sample does not consume a Maven
+artifact — the demo project carries the JNI wrapper sources and the `.so` files inside the
+project, and the model's keywords must be BPE-tokenised with the model's own
+`tokens.txt` (`▁N IC K`) at build time. Doing that blind, without a device to hear the
+result, risks turning a working wake word into a silent one — which is the exact failure
+being fixed. It is the next change, and it will be one change, on its own, with the Vosk
+path kept underneath it as the fallback until the new engine has been heard on this phone.
+
+## Lifecycle after this build
+
+```
+IDLE_WAKE_LISTENING (on-device spotter owns the mic)
+   → WAKE_WORD_DETECTED (spotter stops, window opens)
+   → ACTIVATION_RESPONSE (bare name only: one word, "Yes?" / "చెప్పండి" / "हाँ, बोलिए")
+   → COMMAND_LISTENING → COMMAND_PROCESSING → ACTION_EXECUTING
+   → SPEAKING_RESPONSE → WAITING_FOR_NEXT_COMMAND → … → IDLE_WAKE_LISTENING
+                                              ↘ ERROR_RECOVERY → re-arm
+```
+
+Three guards make "silent and dead" unreachable:
+
+1. six seconds without a ready on-device model hands the microphone to the phone's own
+   speech service, and the notification says so;
+2. the watchdog re-arms anything that is neither hearing nor speaking after ten seconds;
+3. a late model load can never open a second microphone behind the recogniser.
