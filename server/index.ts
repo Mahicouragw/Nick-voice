@@ -134,7 +134,16 @@ interface Session {
   day: string;
 }
 
-const DAILY_MODEL_RUNS = Number(process.env.NICK_DAILY_MODEL_RUNS ?? 200);
+/**
+ * A safety valve, not a session limit.
+ *
+ * This used to be 200, and when it ran out the assistant silently lost its brain: every
+ * sentence that was not a recipe got "I didn't catch that", for the rest of the day, with
+ * nothing anywhere saying why. A day of testing reached it. It is now a number only a
+ * runaway loop can reach, it is adjustable, and when it *is* reached the reason lives in
+ * /api/health and on the diagnostics screen instead of hiding in the silence.
+ */
+const DAILY_MODEL_RUNS = Number(process.env.NICK_DAILY_MODEL_RUNS ?? 5000);
 
 function today(): string {
   return new Date().toISOString().slice(0, 10);
@@ -376,11 +385,39 @@ app.get('/api/model/check', async (_req, res) => {
   }
 });
 
+/**
+ * What the phone should know about the brain, in one object.
+ *
+ * "It only does the recipes" has exactly three causes — no key, a key the provider refuses,
+ * or a budget that ran out — and until this existed, all three looked identical from the
+ * phone: a polite apology. Now one line names the cause.
+ */
+function aiStatus() {
+  const provider = currentProvider();
+  return {
+    configured: !!provider,
+    provider: provider?.id ?? null,
+    model: provider ? modelFor(provider) : null,
+    lastError: lastModelError,
+    budget: { used: (liveSession ? sessions.get(liveSession)?.modelRuns : 0) ?? 0, cap: DAILY_MODEL_RUNS },
+    hint: !provider
+      ? 'no AI key on the server: set GEMINI_API_KEY (free, aistudio.google.com) in Render then Environment'
+      : lastModelError === 'auth'
+        ? 'the provider refused the key - replace it in Render then Environment'
+        : lastModelError === 'quota'
+          ? 'the key is out of quota for now'
+          : lastModelError === 'model'
+            ? 'that model name is not available to this key; the server is choosing another'
+            : null,
+  };
+}
+
 app.get('/api/health', (_req, res) =>
   res.json({
     ok: true,
     uptime: Math.round(process.uptime()),
     model: currentProvider() ? 'online' : 'basic',
+    ai: aiStatus(),
     modelError: lastModelError,
     lastPlan,
     lastCrash,
@@ -533,8 +570,14 @@ app.post('/api/run', async (req, res) => {
     write({
       type: 'thought',
       at: Date.now(),
-      text: `That is enough for today — the rest still works, and the counter resets at midnight.`,
+      text: `the AI has used its ${DAILY_MODEL_RUNS} runs for today — recipes still work, and it resets at midnight`,
     });
+  }
+  if (!configured) {
+    // The reason a sentence was not understood is often nothing to do with the sentence:
+    // there is no brain on the server. Say it in the log (not out loud) so the operator can
+    // see it, and put it on the diagnostics screen through /api/health.
+    write({ type: 'thought', at: Date.now(), text: aiStatus().hint ?? 'no AI provider configured' });
   }
   const model = providers.length
     ? new LlmPlanner(

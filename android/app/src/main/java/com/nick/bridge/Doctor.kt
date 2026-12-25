@@ -65,6 +65,10 @@ object Doctor {
         log("model: " + model(client, base))
         log(keysLine(base))
         log("last plan: " + lastPlan(client, base))
+        // The brain, in one line: what the server is configured with, and why it might not
+        // be answering. This is the difference between "it only does recipes" and knowing
+        // that no key ever reached the server.
+        log("ai: " + aiLine(client, base))
         log("last crash on server: " + lastCrash(client, base))
 
         val token = http(client, "$base/api/bridge/token")
@@ -126,6 +130,28 @@ object Doctor {
                     "recipe" -> "a recipe answered “$goal”"
                     else -> "nothing could answer “$goal” — this is the case to report"
                 }
+            }
+        } catch (e: Exception) {
+            "${e.javaClass.simpleName}: ${e.message ?: "no answer"}"
+        }
+    }
+
+    /** who is answering, with which model, and the reason if nothing is. */
+    private fun aiLine(client: OkHttpClient, base: String): String {
+        return try {
+            client.newCall(Request.Builder().url("$base/api/health").build()).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful || body.isBlank()) return "server did not answer /api/health"
+                val ai = org.json.JSONObject(body).optJSONObject("ai") ?: return "no ai block (old server build)"
+                val configured = ai.optBoolean("configured", false)
+                val provider = ai.optString("provider", "")
+                val model = ai.optString("model", "")
+                val hint = ai.optString("hint", "")
+                val budget = ai.optJSONObject("budget")
+                val used = budget?.optInt("used", 0) ?: 0
+                val cap = budget?.optInt("cap", 0) ?: 0
+                if (!configured) return "not configured · $hint"
+                "$provider · $model · runs $used/$cap" + if (hint.isNotBlank()) " · $hint" else ""
             }
         } catch (e: Exception) {
             "${e.javaClass.simpleName}: ${e.message ?: "no answer"}"
