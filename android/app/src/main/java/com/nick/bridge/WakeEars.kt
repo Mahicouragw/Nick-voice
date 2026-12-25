@@ -84,6 +84,17 @@ object WakeEars {
     private var loadError: String? = null
 
     @Volatile private var thread: Thread? = null
+
+    /**
+     * Does the app still want the on-device ears?
+     *
+     * Loading the model takes a second or two, and the service may have given up on it in
+     * the meantime (the six-second fallback). Without this flag the loader finished late
+     * and opened the microphone *behind* the recogniser that had taken over — two owners,
+     * which is how a microphone goes silent. Microphones are never opened by a thread that
+     * was not asked to.
+     */
+    @Volatile private var wanted = false
     private val running = AtomicBoolean(false)
     @Volatile private var onWake: (() -> Unit)? = null
     private val main = Handler(Looper.getMainLooper())
@@ -101,6 +112,7 @@ object WakeEars {
      */
     fun start(ctx: Context, wake: () -> Unit) {
         onWake = wake
+        wanted = true
         if (running.get() || thread?.isAlive == true) return
         if (!installed(ctx)) {
             diag = "no model on this build"
@@ -127,7 +139,7 @@ object WakeEars {
                 ready = true
                 loading = false
                 diag = "model ready"
-                main.post { if (onWake != null) loop(ctx.applicationContext, m) }
+                main.post { if (wanted && onWake != null) loop(ctx.applicationContext, m) }
             } catch (err: Throwable) {
                 loading = false
                 loadError = err.message ?: err.javaClass.simpleName
@@ -141,6 +153,7 @@ object WakeEars {
      * and whenever a command is being carried out.
      */
     fun pause() {
+        wanted = false
         running.set(false)
         val t = thread
         thread = null
