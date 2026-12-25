@@ -19,7 +19,7 @@ class NickTile : TileService() {
      * The tile is the only control that exists on every screen of every app: pull the shade
      * down, tap Nick, speak. Tapping it while connected starts listening rather than
      * disconnecting — disconnecting was the surprise, since nobody taps a tile to turn an
-     * assistant off mid-thought. A long press still stops the connection.
+     * assistant off mid-thought. Stopping is in the app's own notification, where it belongs.
      */
     override fun onClick() {
         if (NickLink.isConnected()) {
@@ -30,10 +30,6 @@ class NickTile : TileService() {
         render()
     }
 
-    override fun onLongClick() {
-        if (NickLink.isConnected()) NickLink.stop()
-        render()
-    }
 
     private fun render() {
         val tile = qsTile ?: return
