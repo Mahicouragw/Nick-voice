@@ -357,14 +357,24 @@ class NickAccessibilityService : AccessibilityService() {
             store.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
             return try {
                 startActivity(store)
-                false to "$pkg is not installed — its Play Store page is open"
+                false to "${labelOf(pkg)} is not installed — its Play Store page is open"
             } catch (e: Exception) {
                 false to "$pkg is not installed"
             }
         }
         intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
         startActivity(intent)
-        return true to "opened $pkg"
+        // "opened com.instagram.android" is what the completion sentence repeats, and a
+        // package name read aloud sounds like a crash. Say the name a person knows.
+        return true to "opened ${labelOf(pkg)}"
+    }
+
+    /** The name under the icon, never the identifier. */
+    private fun labelOf(pkg: String): String = try {
+        val info = packageManager.getApplicationInfo(pkg, 0)
+        packageManager.getApplicationLabel(info).toString().ifBlank { pkg.substringAfterLast('.') }
+    } catch (e: Exception) {
+        pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
     }
 
     /**

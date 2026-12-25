@@ -250,6 +250,7 @@ class SettingsActivity : AppCompatActivity() {
                 setPadding(0, 0, 0, 10)
             },
         )
+        box.addView(speedRow())
         box.addView(
             toggle("Say \"Yes?\" when called", NickPrefs.speakAck(this)) {
                 NickPrefs.setSpeakAck(this, it)
@@ -284,6 +285,33 @@ class SettingsActivity : AppCompatActivity() {
                 runCatching { startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
                 toast("Allow Nick Bridge to run in the background")
             }
+    }
+
+    /**
+     * Speaking speed, as a stepper.
+     *
+     * The free voices on a phone differ enormously — a compact offline voice at 100 % sounds
+     * like a machine, the Google network voice at 95 % sounds like a person. This is the one
+     * knob that makes the difference audible on any phone.
+     */
+    private fun speedRow(): LinearLayout {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val label = android.widget.TextView(this).apply {
+            text = "Speaking speed: ${NickPrefs.speechRate(this@SettingsActivity)}%"
+            textSize = 15f
+            setPadding(0, 8, 16, 8)
+        }
+        fun move(delta: Int) {
+            val next = (NickPrefs.speechRate(this) + delta).coerceIn(70, 130)
+            NickPrefs.setSpeechRate(this, next)
+            label.text = "Speaking speed: $next%"
+            contentDescription = "Speaking speed $next percent"
+            VoiceService.sayForTest(this, "Namaste. This is how fast I speak.")
+        }
+        row.addView(label, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(button("−") { move(-5) })
+        row.addView(button("+") { move(5) })
+        return row
     }
 
     /** The same word the service says, so the toggle can be heard before it is relied on. */

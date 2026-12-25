@@ -99,6 +99,39 @@ export class AgentRunner {
     this.emit({ type: 'assistant', text, at: Date.now() });
   }
 
+  private continuations = 0;
+
+  /** never more than this many "what is left?" turns for one command */
+  private static readonly MAX_CONTINUATIONS = 3;
+
+  /**
+   * Ask what is left, and drop anything already done.
+   *
+   * A model that is shown the screen and the last eight steps will hand back the next thing
+   * to do — but it will also happily hand back a step that just succeeded, so the filter is
+   * not optional: repeating `open Instagram` three times is worse than stopping.
+   */
+  private canReplan(): boolean {
+    const name = String(this.o.planner.name ?? '');
+    const last = [...this.audit].reverse().find((a) => a.verb !== 'say');
+    // `look`/`wait` are the model asking to see the result of what it just did. A camera
+    // frame is answered inside the same turn, and the rest are bookkeeping.
+    const checkpoint = !!last && ['look', 'wait'].includes(last.verb);
+    return checkpoint && !!this.applied.length && !name.startsWith('offline');
+  }
+
+  private async nextSteps(ctxBase: Omit<PlanContext, 'screen'>): Promise<Action[]> {
+    this.emit({ type: 'thought', text: 'checking what is left to do', at: Date.now() });
+    const plan = await this.o.planner.plan({
+      ...ctxBase,
+      screen: this.screen,
+      done: this.audit.slice(-8).map((a) => a.detail),
+    });
+    if (plan.say) this.say(plan.say);
+    const done = new Set(this.audit.filter((a) => a.ok).map((a) => a.detail));
+    return (plan.steps ?? []).filter((step) => !done.has(describeAction(step)));
+  }
+
   private get safety(): SafetyConfig {
     return { ...DEFAULT_SAFETY, ...(this.o.safety ?? {}) };
   }
@@ -154,12 +187,36 @@ export class AgentRunner {
 
     let failures = 0;
 
-    while (queue.length) {
+    /**
+     * A plan that ends with `look` is a checkpoint, not an ending.
+     *
+     * "open Instagram, tap Reels and scroll down" produced `open → wait → look` and then the
+     * run *finished* — one step of a three-part instruction, with "Done — opened Instagram"
+     * spoken over it. The model stopped because it had asked to look, which is exactly what
+     * it is supposed to do; the runner treated the end of the plan as the end of the task.
+     *
+     * Now, when the queue empties and something has actually been done, the planner is asked
+     * what is left. Bounded at three continuations, and steps that already succeeded are
+     * never repeated, so a confused model cannot loop or undo its own work.
+     */
+    while (true) {
+      if (!queue.length) {
+        // Only a plan that ends by *asking to look* is a checkpoint. A plan that ends with a
+        // real action is very often the whole job, and re-planning there would spend a model
+        // call to be told "nothing left".
+        if (this.continuations >= AgentRunner.MAX_CONTINUATIONS || !this.canReplan()) break;
+        const more = await this.nextSteps(ctxBase).catch(() => null);
+        if (!more?.length) break;
+        this.continuations++;
+        queue = more;
+      }
       if (this.o.signal?.aborted) return this.finish(false, 'stopped by user');
       if (this.steps >= maxSteps) return this.finish(false, `hit the ${maxSteps}-step safety cap`);
       if ((Date.now() - startedAt) / 1000 > safety.sessionLimitSec) {
-        this.say(`I've been on for ${Math.round(safety.sessionLimitSec / 60)} minutes, so I'm stopping — like Skydive, a session ends on its own.`);
-        return this.finish(false, 'session limit reached');
+        // A runaway guard, not a session limit: ten minutes of *one command* means something
+        // is looping, and saying so is better than a silent stop.
+        this.say(`That one took more than ${Math.round(safety.sessionLimitSec / 60)} minutes — I am stopping before I do something silly.`);
+        return this.finish(false, 'one command ran too long');
       }
 
       let action = queue.shift()!;
@@ -319,7 +376,8 @@ export class AgentRunner {
             text: `could not read the screen back (${res.note}) — that does not change what was done`,
             at: Date.now(),
           });
-          if (queue.length === 0) return this.finish(true, undefined);
+          // not a finish: the loop's own "what is left?" step decides whether this was the
+          // end of the job or just the end of this plan
           continue;
         }
         failures++;
