@@ -1552,3 +1552,48 @@ test('no identifier, JSON, URL or log line can reach the speaker', () => {
   assert.match(spoken, /open Instagram/, 'the person hears the app they know');
   assert.match(spoken, /wifi settings/, 'and a settings screen is words, not an identifier');
 });
+
+/**
+ * Model names expire; keys do not.
+ *
+ * In December 2026 the free tiers carried `gemini-3.8-flash`, `openai/gpt-oss-120b` and
+ * `nvidia/nemotron-3-ultra-550b-a55b:free`. This app was asking for `gemini-2.5-flash`,
+ * `llama-3.3-70b-versatile` and `meta-llama/llama-3.3-70b-instruct:free` — every one of
+ * them retired — so a brand-new key answered 404 and the phone reported **every provider
+ * as retired at once**. These are the ranking rules that keep that from recurring.
+ */
+test('a 2026 catalogue is ranked correctly, and OpenRouter never picks a paid model', async () => {
+  const { preferredModel } = await import('../server/llm.ts');
+
+  assert.equal(
+    preferredModel(
+      ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'text-embedding-004'],
+      'gemini-2.5-flash',
+      'gemini',
+    ),
+    'gemini-3.8-flash',
+    'the newest flash-class Gemini wins, and an embedding model never does',
+  );
+
+  assert.equal(
+    preferredModel(['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b', 'whisper-large-v3-turbo'], 'x', 'groq'),
+    'openai/gpt-oss-120b',
+    'Groq: a chat model, never Whisper',
+  );
+
+  // A paid model in the fallback list is billed — the free path must refuse it.
+  assert.equal(
+    preferredModel(['google/gemma-4-31b-it:free', 'anthropic/claude-sonnet-4.5'], 'x', 'openrouter'),
+    'google/gemma-4-31b-it:free',
+    'OpenRouter: only ids ending in :free',
+  );
+  assert.equal(preferredModel(['anthropic/claude-sonnet-4.5'], 'x', 'openrouter'), null, 'and no free model means no model');
+
+  // non-chat models are excluded, not ranked low: they fail exactly like a retired name,
+  // and "this key has no chat model" is a sentence the phone can show
+  assert.equal(
+    preferredModel(['whisper-large-v3-turbo', 'tts-1', 'bge-large'], 'x', 'groq'),
+    null,
+    'a key with no chat model returns null, not Whisper',
+  );
+});

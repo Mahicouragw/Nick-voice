@@ -19,6 +19,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.Executors
 
 /**
@@ -142,6 +144,7 @@ class SettingsActivity : AppCompatActivity() {
         aiLine = paragraph("Checking…")
         root.addView(aiLine)
         root.addView(button("Check the AI") { checkAi() })
+        root.addView(button("Find a working model") { findModel() })
 
         root.addView(sectionTitle("Server"))
         root.addView(paragraph(NickPrefs.url(this) ?: "no server saved"))
@@ -350,6 +353,52 @@ class SettingsActivity : AppCompatActivity() {
                         "AI: ${ai.optString("provider")} · ${ai.optString("model")}" +
                             if (hint.isBlank()) " · working" else " · $hint"
                     }
+                }
+            } catch (e: Exception) {
+                "Could not reach the server: ${e.javaClass.simpleName}"
+            }
+            runOnUiThread { aiLine.text = answer }
+        }
+    }
+
+    /**
+     * Ask the server to choose a model the key can actually use.
+     *
+     * Model names expire: the free tiers carry different names every few months, and a key
+     * that is perfectly good answers 404 for last year's name. That 404 used to be reported
+     * as "retired" for every provider at once. This button makes the server list what the
+     * key offers and pick from it — no name to type, no environment variable to edit.
+     */
+    private fun findModel() {
+        val saved = NickPrefs.url(this) ?: run { aiLine.text = "No server saved yet."; return }
+        aiLine.text = "Finding a model the key can use…"
+        io.execute {
+            val base = AgentHttp.base(saved)
+            val answer = try {
+                val client = okhttp3.OkHttpClient.Builder()
+                    .connectTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                val request = okhttp3.Request.Builder()
+                    .url("$base/api/model/refresh")
+                    .post("{}".toRequestBody("application/json".toMediaType()))
+                    .build()
+                client.newCall(request).execute().use { r ->
+                    val body = r.body?.string().orEmpty()
+                    if (!r.isSuccessful || body.isBlank()) return@use "The server did not answer."
+                    val obj = org.json.JSONObject(body)
+                    if (!obj.optBoolean("ok", false)) {
+                        return@use obj.optString("note", "No key has reached the server.")
+                    }
+                    val results = obj.optJSONArray("results") ?: return@use "No answer from the server."
+                    val parts = buildList {
+                        for (i in 0 until results.length()) {
+                            val row = results.getJSONObject(i)
+                            val id = row.optString("id")
+                            if (row.optBoolean("ok", false)) add("$id → ${row.optString("model")}")
+                        }
+                    }
+                    "Using: " + parts.joinToString(" · ")
                 }
             } catch (e: Exception) {
                 "Could not reach the server: ${e.javaClass.simpleName}"
