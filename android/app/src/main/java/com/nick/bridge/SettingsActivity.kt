@@ -305,7 +305,7 @@ class SettingsActivity : AppCompatActivity() {
             val next = (NickPrefs.speechRate(this) + delta).coerceIn(70, 130)
             NickPrefs.setSpeechRate(this, next)
             label.text = "Speaking speed: $next%"
-            contentDescription = "Speaking speed $next percent"
+            label.contentDescription = "Speaking speed $next percent"
             VoiceService.sayForTest(this, "Namaste. This is how fast I speak.")
         }
         row.addView(label, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
