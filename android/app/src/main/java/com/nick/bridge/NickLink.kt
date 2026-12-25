@@ -75,7 +75,10 @@ object NickLink {
             // Ask the server something cheap first. A socket that never opens has
             // two very different causes — a host that is asleep, or a deploy that
             // refuses — and they need different sentences.
-            val health = AgentHttp.probe(AgentHttp.base(url) + "/api/health")
+            // Sixty seconds, not twelve: a free Render instance that has spun down takes
+            // thirty to sixty seconds to answer its first request, and calling that dead
+            // after twelve was declaring a healthy server offline.
+            val health = AgentHttp.probe(AgentHttp.base(url) + "/api/health", 60)
             if (!health.startsWith("HTTP 2")) {
                 set("offline: the server did not answer /api/health ($health) — a free-tier server sleeps; open the console URL in Chrome once to wake it")
                 client = null
@@ -104,7 +107,7 @@ object NickLink {
                 val state = state
                 if (state != "connecting") return@Thread
                 val seconds = ((System.currentTimeMillis() - startedAt) / 1000).toInt()
-                if (seconds >= 55) {
+                if (seconds >= 80) {
                     set("offline: still nothing after ${seconds}s — the free tier may be asleep; open the console URL in Chrome once to wake it")
                     return@Thread
                 }

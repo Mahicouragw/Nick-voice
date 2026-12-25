@@ -185,6 +185,12 @@ class VoiceService : Service() {
     private var tts: TextToSpeech? = null
     private var base: String? = null
 
+    /** a sentence said while the server was asleep, and how long it is still worth running */
+    private var localFallback = false
+
+    private var pendingGoal: String? = null
+    private var pendingGoalUntil = 0L
+
     @Volatile private var keepListening = false
     @Volatile private var busy = false
     @Volatile private var speaking = false
@@ -275,6 +281,10 @@ class VoiceService : Service() {
                 note("window closed — on-device ears")
                 discarding()
                 armLocal()
+            }
+            if (!busy && !speaking && localFallback && recognizer == null) {
+                note("restarting the phone's speech service")
+                listenCloud()
             }
             if (!busy && !speaking && quietFor > 20_000 && !useLocalEars()) {
                 note("restarting the microphone")
@@ -396,7 +406,7 @@ class VoiceService : Service() {
      */
     private fun listen() {
         if (!keepListening || busy) return
-        if (useLocalEars()) {
+        if (useLocalEars() && !localFallback) {
             armLocal()
             return
         }
@@ -416,6 +426,22 @@ class VoiceService : Service() {
         if (!keepListening || busy || speaking) return
         setState(State.IDLE_LISTENING)
         note("waiting for the wake word (on-device)")
+        /**
+         * A model that is loading is not a wake word.
+         *
+         * If the on-device engine is not ready six seconds after being armed — a missing
+         * model, a model that will not load, a microphone that will not open — the phone's
+         * own speech service takes the microphone instead. This is the guard that was
+         * missing in 0.3.21, where a failed model left the app armed on nothing and every
+         * "Nick" went into an empty room.
+         */
+        main.postDelayed({
+            if (keepListening && !busy && !speaking && !WakeEars.ready && !localFallback) {
+                localFallback = true
+                note("on-device model unavailable — using the phone's speech service")
+                listenCloud()
+            }
+        }, 6_000)
         WakeEars.start(this) {
             if (!keepListening || busy || speaking) return@start
             awakeUntil = System.currentTimeMillis() + NickPrefs.awakeMs(this)
@@ -870,9 +896,24 @@ class VoiceService : Service() {
             return
         }
         if (NickLink.session.isNullOrBlank()) {
-            speak("The phone is not connected yet.")
+            /**
+             * A free host spins down, and a cold start is thirty to sixty seconds.
+             *
+             * Until now a sentence said during that minute was *thrown away*: "the phone is
+             * not connected yet", no request, no API call at all. To a person that is
+             * indistinguishable from an assistant that ignores them — and it is exactly
+             * what "it is not calling the API" meant. The sentence is now held and run the
+             * moment the socket is up, with the notification saying so, and nothing is
+             * spoken over the person.
+             */
+            if (pendingGoal == null) {
+                pendingGoal = goal
+                pendingGoalUntil = System.currentTimeMillis() + 60_000
+                setState(State.COMMAND_PROCESSING)
+                note("waking the server for: $goal")
+            }
             NickLink.start(this)
-            main.postDelayed({ resume() }, 1_500)
+            main.postDelayed({ retryPending() }, 1_200)
             return
         }
         busy = true
@@ -909,6 +950,40 @@ class VoiceService : Service() {
                 }
             }
         }
+    }
+
+    /**
+     * Run the sentence that was waiting for the connection.
+     *
+     * Deliberately patient: a cold Render instance takes about a minute, and a person who
+     * has already said "open YouTube" should not have to say it again because the host was
+     * asleep. After a minute the app says so once, in a sentence a person can act on.
+     */
+    private fun retryPending() {
+        val goal = pendingGoal ?: return
+        if (!keepListening) {
+            pendingGoal = null
+            return
+        }
+        if (busy) return
+        if (!NickLink.session.isNullOrBlank()) {
+            pendingGoal = null
+            note("connected — running: $goal")
+            run(goal)
+            return
+        }
+        if (System.currentTimeMillis() > pendingGoalUntil) {
+            pendingGoal = null
+            setState(State.ERROR_RECOVERY)
+            note("the server did not wake up")
+            if (NickPrefs.beepDone(this)) Sounds.failed()
+            speak("The server is still waking up. Say that again in a moment.")
+            resume()
+            return
+        }
+        note("still waking the server… (${NickLink.current()})")
+        NickLink.start(this)
+        main.postDelayed({ retryPending() }, 2_500)
     }
 
     private fun handleEvent(event: JSONObject) {

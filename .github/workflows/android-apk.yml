@@ -190,6 +190,24 @@ jobs:
             --title "APK build failed — run ${{ github.run_number }}" \
             --body-file /tmp/report.md || echo "::warning title=Could not file the report::see the log above"
 
+      # The wake word is only on-device if the model actually made it into the APK.
+      # A 64 MB download that cannot hear "Nick" would be worse than a 7 MB one, so the
+      # build refuses to publish one.
+      - name: Prove the wake-word model is inside the APK
+        run: |
+          set -euo pipefail
+          APK=$(find android/app/build/outputs/apk -name '*.apk' | head -1)
+          [ -n "$APK" ] || { echo "::error title=No APK::look at the assemble step"; exit 1; }
+          echo "APK: $APK ($(stat -c%s "$APK") bytes)"
+          unzip -l "$APK" | grep -E "assets/model-en-us/" | head -20
+          COUNT=$(unzip -l "$APK" | grep -c "assets/model-en-us/" || true)
+          echo "model files in the APK: $COUNT"
+          if [ "$COUNT" -lt 5 ]; then
+            echo "::error title=No wake-word model::the app would fall back to the phone's speech service"
+            exit 1
+          fi
+          unzip -l "$APK" | grep -E "lib/(arm64-v8a|armeabi-v7a)/libvosk.so" || true
+
       - name: Prove the APK is signed with the repo key
         run: |
           set -euo pipefail
