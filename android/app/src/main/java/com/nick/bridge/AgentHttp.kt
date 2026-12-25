@@ -152,7 +152,10 @@ fun modelLine(base: String): String {
             val why = when (err) {
                 "auth" -> " · the key was REJECTED (fix or replace it)"
                 "quota" -> " · the key is out of free quota today"
-                "model" -> " · the model name is retired on this key"
+                // A 404 on a model name is not a dead key: the provider renamed its
+                // catalogue and the app asked for last year's name. Saying "retired" made
+                // four fresh keys look useless at once.
+                "model" -> " · the model name is out of date (the server is choosing another)"
                 else -> ""
             }
             if (state == "online") "online (${names.joinToString(", ")})$built$why"
@@ -196,7 +199,7 @@ fun keysLine(base: String): String {
                         }
                         "auth" -> add("$id ✗ rejected")
                         "quota" -> add("$id ✗ quota used up")
-                        "model" -> add("$id ✗ model retired")
+                        "model" -> add("$id · key ok, model name out of date — tap Find a working model")
                         else -> add("$id ✗ no answer")
                     }
                 }

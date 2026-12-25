@@ -95,7 +95,7 @@ export function allProviders(env: Record<string, string | undefined> = process.e
       label: 'Google Gemini (free tier)',
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
       apiKey: gemini,
-      model: env.GEMINI_MODEL || 'gemini-2.5-flash',
+      model: env.GEMINI_MODEL || 'gemini-3.6-flash',
       vision: true,
       signup: 'https://aistudio.google.com/apikey',
       free: 'generous daily free quota',
@@ -107,7 +107,7 @@ export function allProviders(env: Record<string, string | undefined> = process.e
       label: 'Groq (free tier)',
       baseUrl: 'https://api.groq.com/openai/v1',
       apiKey: groq,
-      model: env.GROQ_MODEL || 'llama-3.3-70b-versatile',
+      model: env.GROQ_MODEL || 'openai/gpt-oss-120b',
       vision: true,
       // Llama 4 Scout and Maverick see; the 3.2 vision previews still answer on
       // keys that had them enabled before Groq retired the name, so they stay as
@@ -132,7 +132,7 @@ export function allProviders(env: Record<string, string | undefined> = process.e
       label: 'OpenRouter (free models)',
       baseUrl: 'https://openrouter.ai/api/v1',
       apiKey: openrouter,
-      model: env.OPENROUTER_MODEL || 'meta-llama/llama-3.3-70b-instruct:free',
+      model: env.OPENROUTER_MODEL || 'openrouter/free',
       vision: true,
       visionModel: (env.OPENROUTER_VISION_MODEL || '')
         .split(',')
@@ -285,28 +285,65 @@ export function isModelProblem(message: string): boolean {
 }
 
 /**
- * Rank what the provider offers. The app needs vision, speed and a free tier, in
- * that order — so flash-class Gemini first, and never an embedding, image, TTS,
- * Live or preview model that would be billed differently or return no text.
+ * Rank what a key offers, and never pick something the person would be billed for.
+ *
+ * The old ranking looked for "flash", "2.5" and "2.0" — the Gemini names of 2025. By
+ * December 2026 the free tier carries `gemini-4-hydrogen`, `gemini-3.8-flash`,
+ * `gemini-3.5-flash-lite`; Groq carries `openai/gpt-oss-120b`, `openai/gpt-oss-20b`,
+ * `qwen/qwen3.8-27b`. Every default name in this file was therefore retired, every key
+ * answered 404, and the phone reported **every provider as retired at once** — a fresh,
+ * valid key looked dead because the name we asked for was old.
+ *
+ * Two rules beyond ranking:
+ *
+ *  - OpenRouter: only `:free` models. A paid model in a fallback list is billed, and a
+ *    "free" assistant that quietly charges is worse than one that says it cannot.
+ *  - Anything that cannot chat (embeddings, TTS, Whisper, guard, moderation, image,
+ *    rerank) is excluded rather than ranked low: it would fail exactly like a retired
+ *    name and be reported as one.
  */
-export function preferredModel(ids: string[], wanted?: string): string | null {
+const NOT_CHAT =
+  /(embed|embedding|whisper|tts|speech|audio|image|imagen|dall|moderation|guard|rerank|aqa|learnlm|live|veo|sora|clip|bge|e5-|gte-|minilm)/i;
+
+export function preferredModel(ids: string[], wanted?: string, providerId?: string): string | null {
   const clean = [...new Set(ids.map((id) => id.replace(/^models\//, '').trim()).filter(Boolean))];
   if (!clean.length) return null;
 
+  const onlyFree = providerId === 'openrouter';
+  const pool = clean.filter((id) => {
+    if (NOT_CHAT.test(id)) return false;
+    if (onlyFree && !id.toLowerCase().endsWith(':free')) return false;
+    return true;
+  });
+  // OpenRouter: if this key offers no :free model, there is no free answer — never a paid
+  // one. Every other provider falls back to the least-bad chat model it can see.
+  const usable = pool.length ? pool : onlyFree ? [] : clean.filter((id) => !NOT_CHAT.test(id));
+  if (!usable.length) return null;
+
   const score = (id: string) => {
     const s = id.toLowerCase();
-    let n = 0;
+    let n = 10;
+    if (s.endsWith(':free')) n += 30;            // OpenRouter: free before anything
     if (s.includes('flash')) n += 50;
-    if (s.includes('2.5')) n += 20;
-    if (s.includes('2.0')) n += 15;
-    if (s.includes('lite')) n -= 5;
-    if (/(embed|embedding|image|imagen|tts|audio|aqa|learnlm|live|thinking|exp\b|preview)/.test(s)) n -= 100;
-    if (wanted && s === wanted.toLowerCase()) n += 5;
+    if (s.includes('gpt-oss')) n += 45;          // Groq's free workhorses
+    if (s.includes('qwen')) n += 35;
+    if (s.includes('nemotron')) n += 30;
+    if (s.includes('llama')) n += 25;
+    if (s.includes('gemma')) n += 25;
+    if (s.includes('instruct')) n += 12;
+    if (s.includes('hydrogen')) n += 20;         // Gemini's 2026 free models
+    // a newer version of the same family is the safer choice: 3.6 over 2.5
+    const version = s.match(/(\d+)(?:\.(\d+))?/);
+    if (version) n += Math.min(24, Number(version[1]) * 4 + Number(version[2] ?? 0));
+    if (s.includes('lightning') || s.includes('turbo') || s.includes('instant')) n += 15;
+    if (s.includes('lite') || s.includes('mini') || s.includes('nano')) n -= 5;
+    if (/(reasoning|thinking|pro\b|preview|exp\b)/.test(s)) n -= 15;
+    if (wanted && s === wanted.toLowerCase()) n += 8;
     return n;
   };
 
-  const ranked = [...clean].sort((a, b) => score(b) - score(a) || a.localeCompare(b));
-  return score(ranked[0]) > 0 ? ranked[0] : null;
+  const ranked = [...usable].sort((a, b) => score(b) - score(a) || a.localeCompare(b));
+  return ranked[0] ?? null;
 }
 
 /* --------------------------------------------------------- provider fallback */
@@ -389,14 +426,40 @@ export async function availableModels(cfg: ProviderConfig): Promise<string[]> {
 /** Ask the provider which models this key may call. Empty on any failure. */
 async function listModels(cfg: ProviderConfig): Promise<string[]> {
   try {
-    const res = await fetch(`${cfg.baseUrl}/models`, {
-      headers: { authorization: `Bearer ${cfg.apiKey}` },
-      signal: AbortSignal.timeout(15_000),
-    });
+    /**
+     * Gemini is listed at its own endpoint, not the OpenAI-compatible one.
+     *
+     * `${baseUrl}/models` points at `/v1beta/openai/models`, which does not enumerate
+     * models. So a brand-new, perfectly good Gemini key listed nothing, the server could not
+     * find a replacement for a retired model name, and the phone reported the key as
+     * "retired" — for every provider at once, which is what the user saw. The key was never
+     * the problem; the listing was.
+     */
+    const res = cfg.id === 'gemini'
+      ? await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cfg.apiKey)}`,
+          { signal: AbortSignal.timeout(15_000) },
+        )
+      : await fetch(`${cfg.baseUrl}/models`, {
+          headers: { authorization: `Bearer ${cfg.apiKey}` },
+          signal: AbortSignal.timeout(15_000),
+        });
     if (!res.ok) return [];
     const data = (await res.json()) as any;
     const rows = Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : [];
-    return rows.map((r: any) => String(r?.id ?? r?.name ?? '')).filter(Boolean);
+    const ids = rows.map((r: any) => String(r?.id ?? r?.name ?? '')).filter(Boolean);
+    // Google needs `generateContent`; the listing includes embedding and TTS models that
+    // would 404 the same way a retired name does
+    if (cfg.id === 'gemini') {
+      const usable = rows
+        .filter((r: any) => {
+          const methods = r?.supportedGenerationMethods ?? r?.supportedActions ?? [];
+          return !Array.isArray(methods) || methods.length === 0 || methods.includes('generateContent');
+        })
+        .map((r: any) => String(r?.name ?? r?.id ?? ''));
+      return usable.filter(Boolean);
+    }
+    return ids;
   } catch {
     return [];
   }
@@ -419,7 +482,7 @@ export async function chatWith(
       if (attempt > 0 || !isModelProblem(message)) throw err;
 
       const ids = await listModels(cfg);
-      const better = preferredModel(ids, cfg.model);
+      const better = preferredModel(ids, cfg.model, cfg.id);
       if (!better || better === model) {
         const offered = ids.slice(0, 15).join(', ');
         throw new LlmError(

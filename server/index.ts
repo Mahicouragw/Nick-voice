@@ -29,6 +29,7 @@ import {
   describeAny,
   detectProvider,
   modelFor,
+  preferredModel,
   useModel,
   workingModel,
   workingProviderId,
@@ -364,6 +365,25 @@ app.get('/api/model/check', async (_req, res) => {
     const results = await Promise.all(
       providers.map(async (cfg) => {
         const started = Date.now();
+        /**
+         * Find a model this key can use *before* testing the key.
+         *
+         * A brand-new key with an old model name answers 404, and 404 is indistinguishable
+         * from a retired key — which is why every provider said "retired" at once. Listing
+         * what the key offers and choosing from that is the difference between "your key is
+         * dead" and "your key is fine, the name was old".
+         */
+        try {
+          const offered = await availableModels(cfg);
+          const current = workingModel.get(cfg.id) ?? modelFor(cfg);
+          const usable = offered.some((m) => m === current || `models/${m}` === current);
+          if (offered.length && !usable) {
+            const better = preferredModel(offered, cfg.model, cfg.id);
+            if (better) useModel(cfg, better);
+          }
+        } catch {
+          // listing is a convenience, never a requirement
+        }
         try {
           const text = await chatWith(cfg, [{ role: 'user', content: 'Reply with the single word: ok' }], {
             maxTokens: 5,
@@ -411,6 +431,65 @@ function aiStatus() {
             : null,
   };
 }
+
+/**
+ * Choose a model each key can actually use, now.
+ *
+ * The phone's "Find a working model" button calls this, so a person never has to know a
+ * model name, edit an environment variable, or read a 404. It only ever *names* models; no
+ * key material leaves the server.
+ */
+/**
+ * Pick a model for every configured key at boot.
+ *
+ * A 404 costs a request, a wrong conclusion and a scared user: the phone shows "retired"
+ * for a key that is perfectly good. Asking each provider what it offers, once, before
+ * anything is tried, means the first real command already uses a name that exists.
+ */
+async function refreshModels(): Promise<void> {
+  const providers = configuredProviders();
+  await Promise.all(
+    providers.map(async (cfg) => {
+      try {
+        const offered = await availableModels(cfg);
+        if (!offered.length) return;
+        const current = workingModel.get(cfg.id) ?? modelFor(cfg);
+        if (offered.some((m) => m === current || `models/${m}` === current)) return;
+        const better = preferredModel(offered, cfg.model, cfg.id);
+        if (better) {
+          useModel(cfg, better);
+          console.log(`  model: ${cfg.id} → ${better} (of ${offered.length} offered)`);
+        }
+      } catch {
+        // a provider that will not list is not an error here
+      }
+    }),
+  ).catch(() => {});
+}
+setTimeout(() => void refreshModels(), 1_500);
+
+app.all('/api/model/refresh', async (_req, res) => {
+  const providers = configuredProviders();
+  if (!providers.length) {
+    return res.json({ ok: false, note: 'no key reached this server', results: [] });
+  }
+  const results = await Promise.all(
+    providers.map(async (cfg) => {
+      try {
+        const offered = await availableModels(cfg);
+        if (!offered.length) return { id: cfg.id, ok: false, note: 'this key listed no models' };
+        const better = preferredModel(offered, cfg.model, cfg.id);
+        if (!better) return { id: cfg.id, ok: false, note: `no usable model among ${offered.length} offered` };
+        useModel(cfg, better);
+        return { id: cfg.id, ok: true, model: better, offered: offered.length };
+      } catch (err) {
+        return { id: cfg.id, ok: false, note: err instanceof Error ? err.message : String(err) };
+      }
+    }),
+  );
+  checkCache = null; // the next check must see the new choice
+  res.json({ ok: results.some((r) => r.ok), results });
+});
 
 app.get('/api/health', (_req, res) =>
   res.json({
