@@ -89,7 +89,22 @@ object Voice {
      * sentences are spoken, the rest stays on the screen.
      */
     fun speakable(text: String): String {
-        val plain = text
+        /**
+         * Nothing internal is ever said out loud.
+         *
+         * A voice that reads `com.instagram.android`, a JSON object, an API URL or a stack
+         * trace sounds broken even when it worked — reported as "it announces internal
+         * package names". Answers are for ears: identifiers, JSON, URLs and log lines are
+         * removed before the engine ever sees the text.
+         */
+        val scrubbed = text
+            .replace(Regex("\\{[^{}]*\\}"), " ")
+            .replace(Regex("[a-z]+://\\S+", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\\b(?:com|org|io|net)\\.[A-Za-z0-9_.]{2,}"), " ")
+            .replace(Regex("\\b[A-Z][A-Za-z]+(?:Exception|Error)\\b"), " ")
+            .replace(Regex("\\b(?:HTTP|ERROR|WARN|DEBUG|java\\.[a-z.]+|kotlin\\.[a-z.]+)\\S*"), " ")
+            .replace(Regex("\\b[A-Fa-f0-9]{16,}\\b"), " ")
+        val plain = scrubbed
             .replace(Regex("```[\\s\\S]*?```"), " ")
             .replace(Regex("[*_#`>]"), "")
             .replace(Regex("\\[(.*?)]\\(.*?\\)"), "$1")

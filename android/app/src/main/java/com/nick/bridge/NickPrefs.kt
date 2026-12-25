@@ -168,6 +168,21 @@ object NickPrefs {
      * the only reason to turn it off is a phone on which the model refuses to load — in
      * which case the app falls back to the recogniser path by itself.
      */
+    /**
+     * Say one word when the name is called on its own.
+     *
+     * "Nick" with no sentence after it is a question, and an assistant that answers a
+     * question with silence is what makes people stop calling. Only the bare name is
+     * answered: a full command is acknowledged by the tone, never by talking over the
+     * person who is still speaking.
+     */
+    fun speakAck(ctx: Context): Boolean =
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("speak_ack", true)
+
+    fun setSpeakAck(ctx: Context, on: Boolean) {
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("speak_ack", on).apply()
+    }
+
     fun localEars(ctx: Context): Boolean =
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("local_ears", true)
 

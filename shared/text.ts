@@ -4,6 +4,7 @@
  *   - describeAction(): human-readable trace for the UI and the audit log
  */
 import type { Action, Screen, Target, UiNode } from './types.ts';
+import { APPS } from './appmap.ts';
 
 export function screenDigest(s: Screen, budget = 2200): string {
   const head = `${s.title.toUpperCase()}  (${s.route}, ${s.app})${s.keyboard ? '  [keyboard open]' : ''}${s.banner ? `  · ${s.banner}` : ''}`;
@@ -40,6 +41,41 @@ export function describeTarget(t: Target): string {
   return `(${Math.round(t.x)},${Math.round(t.y)})`;
 }
 
+/**
+ * What a person calls the thing an action touched.
+ *
+ * `com.instagram.android` is an identifier, not a name: reading it aloud sounds like an
+ * error message. Every spoken sentence and every line of the on-screen log goes through
+ * these, so nothing internal is ever said out loud.
+ */
+export function prettyApp(app: string): string {
+  const clean = String(app ?? '').trim();
+  if (!clean) return 'the app';
+  if (!clean.includes('.')) return clean;
+  const known = APPS.find((k) => k.package === clean);
+  if (known?.label) return known.label;
+  const last = clean.split('.').filter(Boolean).pop() ?? clean;
+  return last.replace(/[_-]+/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+}
+
+/** `android.settings.WIFI_SETTINGS` → "wifi settings" */
+export function prettyIntent(action: string): string {
+  const clean = String(action ?? '')
+    .replace(/^android\.(intent\.action|settings|provider\.action)\./i, '')
+    .replace(/^com\.android\./i, '');
+  return clean.toLowerCase().replace(/_+/g, ' ').trim();
+}
+
+/** a URL as a name: `https://www.youtube.com/results` → "youtube" */
+export function prettyUrl(url: string): string {
+  const host = String(url ?? '').replace(/^[a-z]+:\/\//i, '').split('/')[0].replace(/^www\./i, '');
+  if (!host) return 'the link';
+  // "youtube.com" is a name with a suffix, not three words: the tail is a domain ending
+  const parts = host.split('.');
+  const tail = parts[parts.length - 1];
+  return (tail.length <= 3 ? parts.slice(0, -1) : parts).join(' ');
+}
+
 export function describeAction(a: Action): string {
   switch (a.verb) {
     case 'tap':
@@ -61,15 +97,18 @@ export function describeAction(a: Action): string {
     case 'global':
       return a.name;
     case 'intent':
-      return `${a.action.replace(/^android\.(intent\.action|settings)\./i, '').toLowerCase()}${a.data ? ` ${a.data}` : ''}`;
+      // a settings screen or a deep link, described as a person would describe it
+      return `${prettyIntent(a.action)}${a.data && !/^[a-z]+:\/\//i.test(a.data) ? ` ${a.data}` : ''}`;
     case 'scroll':
       return `scroll ${a.direction}${a.amount ? ` ${a.amount}px` : ''}`;
     case 'key':
       return `press ${a.key}`;
     case 'open_app':
-      return `open ${a.app}`;
+      // Never a package name out loud. "open com.instagram.android" was being read to the
+      // person by the completion sentence, which sounds like a crash, not an answer.
+      return `open ${prettyApp(a.app)}`;
     case 'deep_link':
-      return `deep link ${a.url}`;
+      return `open ${prettyUrl(a.url)}`;
     case 'call':
       return `dial ${a.number}`;
     case 'select':

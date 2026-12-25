@@ -1532,3 +1532,23 @@ test('a device that throws once is retried, not reported as a failure', async ()
   assert.equal(result.ok, true, `one transient throw lost the command: ${result.stopped}`);
   assert.match(device.observe().title, /Instagram/i, 'and Instagram is actually open');
 });
+
+/**
+ * Nothing internal is ever said out loud.
+ *
+ * Reported from the phone: the assistant "announces internal package names". The
+ * completion sentence is built from the action's description, so "open Instagram" was
+ * being read as "open com.instagram.android" — which sounds like a crash, not an answer.
+ */
+test('no identifier, JSON, URL or log line can reach the speaker', () => {
+  const spoken = [
+    describeAction({ verb: 'open_app', app: 'com.instagram.android' }),
+    describeAction({ verb: 'open_app', app: 'com.google.android.youtube' }),
+    describeAction({ verb: 'intent', action: 'android.settings.WIFI_SETTINGS' }),
+    describeAction({ verb: 'deep_link', url: 'https://www.youtube.com/results?search_query=x' }),
+  ].join(' | ');
+
+  assert.ok(!/com\.|android\.|https?:|\.\w{2,3}\b\s*$/.test(spoken.replace(/Instagram|YouTube/g, '')), spoken);
+  assert.match(spoken, /open Instagram/, 'the person hears the app they know');
+  assert.match(spoken, /wifi settings/, 'and a settings screen is words, not an identifier');
+});

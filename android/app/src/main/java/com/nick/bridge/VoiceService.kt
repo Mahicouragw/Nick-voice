@@ -49,9 +49,17 @@ class VoiceService : Service() {
      * thing that can be read on the diagnostics screen instead of guessed at, and makes
      * the return to listening an explicit edge rather than a side effect.
      */
+    /**
+     * The lifecycle, named, so that "it went silent" is a state a person can read.
+     *
+     * Every command ends in WAITING_FOR_NEXT_COMMAND and every window that closes returns
+     * to IDLE_LISTENING — there is no path that ends anywhere else except STOPPED by
+     * explicit request, or ERROR_RECOVERY, which has an exit of its own.
+     */
     enum class State {
         IDLE_LISTENING,
         WAKE_WORD_DETECTED,
+        ACTIVATION_RESPONSE,
         COMMAND_LISTENING,
         COMMAND_PROCESSING,
         ACTION_EXECUTING,
@@ -110,6 +118,29 @@ class VoiceService : Service() {
         fun start(ctx: Context) {
             val intent = Intent(ctx, VoiceService::class.java)
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent) else ctx.startService(intent)
+        }
+
+        /**
+         * Say one thing, now, from a screen.
+         *
+         * Used by the settings toggle so the acknowledgement can be heard before it is
+         * relied on — a setting you cannot test is a guess.
+         */
+        fun sayForTest(ctx: Context, text: String) {
+            val live = instance?.tts
+            if (live != null) {
+                runCatching { live.speak(text, TextToSpeech.QUEUE_FLUSH, null, "screen-test") }
+                return
+            }
+            var engine: TextToSpeech? = null
+            engine = TextToSpeech(ctx.applicationContext) { code ->
+                if (code == TextToSpeech.SUCCESS) {
+                    runCatching { engine?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "screen-test") }
+                }
+            }
+            val created = engine
+            // an engine that is created and never shut down leaks its service
+            Handler(Looper.getMainLooper()).postDelayed({ runCatching { created?.shutdown() } }, 8_000)
         }
 
         fun stop(ctx: Context) {
@@ -281,6 +312,14 @@ class VoiceService : Service() {
                 note("window closed — on-device ears")
                 discarding()
                 armLocal()
+            }
+            // Last line of defence against a permanently silent assistant: no recogniser,
+            // no spotter, nobody talking — and nothing listening. Re-arm.
+            if (!busy && !speaking && recognizer == null && !WakeEars.ready &&
+                System.currentTimeMillis() - lastSign > 10_000
+            ) {
+                note("nothing is listening — re-arming")
+                listen()
             }
             if (!busy && !speaking && localFallback && recognizer == null) {
                 note("restarting the phone's speech service")
@@ -516,6 +555,7 @@ class VoiceService : Service() {
             when (next) {
                 State.IDLE_LISTENING -> "Listening"
                 State.WAKE_WORD_DETECTED -> "Listening — go ahead"
+                State.ACTIVATION_RESPONSE -> "Yes?"
                 State.COMMAND_LISTENING -> "Listening"
                 State.COMMAND_PROCESSING -> "Working…"
                 State.ACTION_EXECUTING -> "Doing it…"
@@ -851,9 +891,12 @@ class VoiceService : Service() {
             setState(State.WAKE_WORD_DETECTED)
         }
         if (command.isBlank()) {
-            // just the name — one tone says "go on", and the microphone stays open
+            // Just the name — this is a question, and it gets an answer. A full command is
+            // acknowledged by the tone alone, because the person may still be speaking.
             awakeUntil = System.currentTimeMillis() + NickPrefs.awakeMs(this)
+            setState(State.ACTIVATION_RESPONSE)
             if (NickPrefs.beepStart(this)) Sounds.start()
+            if (NickPrefs.speakAck(this)) speak(acknowledgement())
             resume()
             return
         }
@@ -863,6 +906,13 @@ class VoiceService : Service() {
             return
         }
         run(command)
+    }
+
+    /** One word, in the language the phone is in. */
+    private fun acknowledgement(): String = when (Locale.getDefault().language) {
+        "te" -> "చెప్పండి"
+        "hi" -> "हाँ, बोलिए"
+        else -> "Yes?"
     }
 
     /** "yes" or "no" for the action the safety gate is holding. */
