@@ -13,10 +13,23 @@ class NickTile : TileService() {
 
     override fun onStartListening() = render()
 
+    /**
+     * One tap talks to Nick, from anywhere.
+     *
+     * The tile is the only control that exists on every screen of every app: pull the shade
+     * down, tap Nick, speak. Tapping it while connected starts listening rather than
+     * disconnecting — disconnecting was the surprise, since nobody taps a tile to turn an
+     * assistant off mid-thought. Stopping is in the app's own notification, where it belongs.
+     */
     override fun onClick() {
-        if (NickLink.isConnected()) NickLink.stop() else NickLink.pair(this, NickPrefs.url(this) ?: return)
+        if (NickLink.isConnected()) {
+            VoiceService.kick("the quick settings tile")
+        } else {
+            NickLink.pair(this, NickPrefs.url(this) ?: return)
+        }
         render()
     }
+
 
     private fun render() {
         val tile = qsTile ?: return

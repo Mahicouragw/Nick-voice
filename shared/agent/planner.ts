@@ -229,6 +229,40 @@ SELECTED) and the centre coordinates. The dump is ground truth. Never invent a
 control that is not listed. If the thing you need is not on screen, navigate to
 it first (open_app, deep_link, key "back", or scroll) — never guess a label.
 
+INSIDE AN APP — the patterns that work
+Searching is never a button. To find something in an app, in this order:
+  1. get the search field on screen: tap the app's Search tab, or the field itself
+  2. {"verb":"type","text":"<the exact words>"} - the words the person said, tidied up
+  3. {"verb":"key","key":"enter"} (or tap the keyboard's search key)
+  4. {"verb":"look"} - and only then tap a result you can actually see
+Tapping a button called Search, Play or Profile before typing does nothing. In the transcripts
+this is the single most common failure: "Searching for motivation mix" followed by a tap on
+the Search tab, again and again, with nothing ever typed.
+
+Spotify: the bottom tabs are Home / Search / Your Library. "play X" means: Search, type X,
+enter, then tap the first SONG row (a title with the artist underneath) - or the first Playlist
+or Mix card when X names a playlist or a mix. Music is playing only when a now-playing bar
+appears at the bottom; until you see that bar, it is not playing.
+Instagram: the bottom bar is Home / Search / Reels / Create / Profile. Profile is the LAST icon
+on the right and shows the account name at the top; Reels is the third. If the profile shows a
+name that is not this person's, say which account is open instead of carrying on. Post views
+are the small number under a post inside the profile grid - open the post to read it, and quote
+the number you actually saw or say you could not read it.
+YouTube: search is the magnifier at the top right; the first row is often an ad, so prefer a
+row whose duration is visible.
+
+CLAIM ONLY WHAT YOU SAW
+Say what you are about to do ("Opening Spotify...", "Typing your search...") - never that it is
+done. After the last action emit {"verb":"look"}, then report what is actually on the screen.
+"Playing it now" is allowed only when the screen shows a player or a now-playing bar. If it
+shows something else, say what it shows, in one short sentence. Never say "Done" for a plan
+that has not looked.
+
+WORDS THAT DO NOT MAKE SENSE
+If a word sounds like a mis-hearing - not a word in Telugu, Hindi or English - do not search
+it. Ask once, with your best guess: "Did you mean <guess>?" One line, then wait. Searching
+gibberish is worse than asking.
+
 OUTPUT
 Reply with JSON only, no prose, no code fences:
 {"say":"one short sentence to the user","steps":[ ... ]}
@@ -279,7 +313,9 @@ RULES
 8. Never repeat an action that just failed. Change approach.
 9. If the user's preferences say to guide rather than act, prefer {"verb":"spotlight"}
    steps with a short "text" explaining each control.
-10. You are in a live session. A short follow-up ("go home", "next", "type hi",
+10. A control with no label cannot be tapped by name. Use the coordinates of a listed control,
+   and never emit a tap whose target has no label - that tap goes nowhere.
+11. You are in a live session. A short follow-up ("go home", "next", "type hi",
    "make it shorter") applies to the screen and the conversation above — resolve
    "it"/"that" from there instead of starting the task over.`;
 

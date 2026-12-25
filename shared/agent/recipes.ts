@@ -353,6 +353,51 @@ export const RECIPES: Recipe[] = [
     },
   },
   {
+    /**
+     * "open Spotify and play <anything>".
+     *
+     * The old recipe only deep-linked a search and stopped there, so the model took over and
+     * tapped a tab called "Search" over and over while claiming it was playing music. It was
+     * reported with a screenshot: "Playing Motivation Mix now" under a tap on
+     * "Search, Tab 2 of 5".
+     *
+     * The search itself is the part that must be exact, and `spotify:search:` types the words
+     * into the app's own field - no guessing at a text box. Then it looks, because the next
+     * decision (which row is the song) can only be made from the screen.
+     */
+    id: 'spotify.play',
+    title: 'Search Spotify and play it',
+    build: (text) => {
+      const m =
+        text.match(/\b(?:play|search(?: for)?)\s+(.+?)\s+(?:on|in)\s+spotify\b/i) ??
+        text.match(/\b(?:open|launch)\s+(?:a\s+|the\s+)?spotify\s*(?:app)?\s*(?:and|then|,)?\s*(?:play|search(?: for)?)\s+(.+)$/i) ??
+        text.match(/^spotify[,:]?\s*(?:play|search(?: for)?)\s+(.+)$/i) ??
+        // "play Telugu Christmas songs": music words and no app named means Spotify
+        (/\b(?:play|put on)\b/i.test(text) &&
+        /\b(songs?|music|playlist|mix|album|tracks?|telugu|hindi|christmas|lofi|melody)\b/i.test(text)
+          ? text.match(/\b(?:play|put on)\s+(?:me\s+)?(.+)$/i)
+          : null);
+      if (!m) return null;
+      const q = m[1].trim().replace(/[.?!]+$/, '');
+      if (!q || q.length > 90) return null;
+      // a named app that is not Spotify is not this recipe's business
+      const other = resolveApp(q);
+      if (other && other.package !== 'com.spotify.music' && /^open\b/i.test(text)) return null;
+      return {
+        say: `Searching Spotify for “${q}” — I will play the first match I can see.`,
+        source: 'recipe',
+        recipeId: 'spotify.play',
+        steps: [
+          { verb: 'open_app', app: 'com.spotify.music' },
+          { verb: 'wait', ms: 900 },
+          { verb: 'deep_link', url: `spotify:search:${encodeURIComponent(q)}` },
+          { verb: 'wait', ms: 900 },
+          { verb: 'look', note: `the Spotify results for “${q}” are on screen` },
+        ],
+      };
+    },
+  },
+  {
     id: 'spotify.search',
     title: 'Search Spotify',
     build: (text) => {

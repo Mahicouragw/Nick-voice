@@ -32,9 +32,16 @@ object NodeSerializer {
 
             val label = labelOf(node)
             val bounds = Rect().also { node.getBoundsInScreen(it) }
-            val interactive = node.isClickable || node.isEditable || node.isCheckable || node.isFocusable
 
-            if (bounds.width() > 0 && bounds.height() > 0 && (interactive || label.isNotBlank())) {
+            /**
+             * A control with no name is not offered to the model.
+             *
+             * It cannot be tapped by name, and a model given a nameless row will invent one
+             * rather than skip it — which is where `▸ tap ""` came from, spoken aloud as
+             * "Done — tapped "".". The coordinates are still reachable by asking for the
+             * screen; they are just not offered as something with a name.
+             */
+            if (bounds.width() > 0 && bounds.height() > 0 && label.isNotBlank()) {
                 nodes.put(
                     JSONObject().apply {
                         put("id", "$pkg#$index")
