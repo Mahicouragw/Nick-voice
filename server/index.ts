@@ -74,7 +74,7 @@ const bootedAt = new Date().toISOString();
  * at a retired model is present and useless, and that is exactly the state a person
  * cannot see — so it is recorded here and shown on the diagnostics screen.
  */
-let lastModelError: 'auth' | 'quota' | 'model' | null = null;
+let lastModelError: 'auth' | 'quota' | 'model' | 'offline' | null = null;
 
 /**
  * Who answered the last instruction: a recipe or the model.
@@ -88,10 +88,21 @@ let lastPlan: { goal: string; answeredBy: 'recipe' | 'model' | 'fallback'; plann
 /** the last time a run crashed, in the server's own words — diagnostics only */
 let lastCrash: string | null = null;
 
-function classifyModelError(message: string): 'auth' | 'quota' | 'model' {
+/**
+ * Why a provider did not answer, in the four shapes a person can act on.
+ *
+ * `offline` is the new one and it was the missing one: an unreachable host (an Ollama URL
+ * that was never set up, a network that was down) reported `model`, so the phone told the
+ * user to go and fix a model name that was never the problem — for three providers at once.
+ */
+function classifyModelError(message: string): 'auth' | 'quota' | 'model' | 'offline' {
   const m = message.toLowerCase();
+  if (/(enotfound|econnrefused|econnreset|eai_again|fetch failed|getaddrinfo|socket|unreachable|network)/.test(m)) {
+    return 'offline';
+  }
   if (m.includes('401') || m.includes('403') || m.includes('unauthorized') || m.includes('invalid api key') || m.includes('api key not valid')) return 'auth';
   if (m.includes('429') || m.includes('quota') || m.includes('rate limit')) return 'quota';
+  if (/(timed out|timeout|503|502|504)/.test(m)) return 'offline';
   return 'model';
 }
 
