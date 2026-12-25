@@ -263,6 +263,15 @@ class SettingsActivity : AppCompatActivity() {
         })
         box.addView(button("Allow background listening") { battery() })
         box.addView(button("Let Nick start itself (Autostart)") { autostart() })
+        box.addView(button("Open Nick's battery settings") {
+            runCatching {
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                        .setData(Uri.parse("package:$packageName")),
+                )
+            }
+        })
+        box.addView(paragraph(deviceHelp()))
     }
 
     /**
@@ -319,6 +328,55 @@ class SettingsActivity : AppCompatActivity() {
         "te" -> "చెప్పండి"
         "hi" -> "हाँ, बोलिए"
         else -> "Yes?"
+    }
+
+    /**
+     * What this particular device actually needs, in its own words.
+     *
+     * "Turn on autostart" is advice that does not exist on a Lenovo tablet: stock Android has
+     * no autostart list at all, and the Lenovo Tab P11 does not even show a battery
+     * optimisation list with apps in it — only a three-way "Manage battery usage". Telling
+     * someone to find a screen their tablet does not have is how "I turned everything on and
+     * it still stops" happens.
+     */
+    private fun deviceHelp(): String {
+        val maker = (android.os.Build.MANUFACTURER ?: "").lowercase(java.util.Locale.ROOT)
+        val model = android.os.Build.MODEL ?: "this device"
+        val version = android.os.Build.VERSION.RELEASE
+        return when {
+            maker.contains("lenovo") || maker.contains("motorola") ->
+                "On $model (Android $version):\n" +
+                    "1. Settings > Apps > Nick Bridge > Battery > Manage battery usage > Unrestricted\n" +
+                    "2. If Settings > Battery shows \"Battery protection mode\", leave it off - it closes background apps.\n" +
+                    "3. Settings > Accessibility > Nick Bridge must stay ON. If it switches itself off, turn it on again.\n" +
+                    "4. Stock Android has no autostart list, so the Autostart button has nothing to open here. That is not something you did wrong.\n" +
+                    "5. After clearing recent apps, open Nick once - Android then lets the service have the microphone again."
+
+            maker.contains("vivo") || maker.contains("oppo") || maker.contains("realme") ||
+                maker.contains("iqoo") || maker.contains("oneplus") ->
+                "On $model:\n" +
+                    "1. Settings > Apps > Nick Bridge > Battery > No restrictions\n" +
+                    "2. Settings > Apps > Nick Bridge > Autostart (or i Manager > Autostart) > ON\n" +
+                    "3. In Recents, long-press Nick's card and tap the padlock."
+
+            maker.contains("xiaomi") || maker.contains("redmi") || maker.contains("poco") ->
+                "On $model:\n" +
+                    "1. Settings > Apps > Manage apps > Nick Bridge > Autostart > ON\n" +
+                    "2. Same screen > Battery saver > No restrictions\n" +
+                    "3. Settings > Battery > Battery optimisation > Nick Bridge > Don't optimise\n" +
+                    "4. In Recents, long-press Nick's card and lock it."
+
+            maker.contains("samsung") ->
+                "On $model:\n" +
+                    "1. Settings > Apps > Nick Bridge > Battery > Unrestricted\n" +
+                    "2. Settings > Battery > Background usage limits: Nick must NOT be in \"Sleeping apps\"; add it to \"Never sleeping apps\"."
+
+            else ->
+                "On $model (Android $version):\n" +
+                    "1. Settings > Apps > Nick Bridge > Battery > Unrestricted (or \"Allow background usage\").\n" +
+                    "2. Settings > Battery > Battery optimisation > Nick Bridge > Don't optimise.\n" +
+                    "3. Settings > Accessibility > Nick Bridge must stay enabled."
+        }
     }
 
     /**

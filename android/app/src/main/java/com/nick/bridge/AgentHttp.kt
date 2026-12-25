@@ -156,6 +156,7 @@ fun modelLine(base: String): String {
                 // catalogue and the app asked for last year's name. Saying "retired" made
                 // four fresh keys look useless at once.
                 "model" -> " · the model name is out of date (the server is choosing another)"
+                "offline" -> " · the provider cannot be reached from the server"
                 else -> ""
             }
             if (state == "online") "online (${names.joinToString(", ")})$built$why"
@@ -200,11 +201,16 @@ fun keysLine(base: String): String {
                         "auth" -> add("$id ✗ rejected")
                         "quota" -> add("$id ✗ quota used up")
                         "model" -> add("$id · key ok, model name out of date — tap Find a working model")
+                        "offline" -> add("$id · cannot be reached from the server")
                         else -> add("$id ✗ no answer")
                     }
                 }
             }
-            "keys: " + parts.joinToString(" · ")
+            // One line a person can act on: if *anything* answered, the brain works, and the
+            // rest is housekeeping — not a reason to think the assistant is dead.
+            val working = parts.filter { it.contains("✓") }
+            val head = if (working.isEmpty()) "keys: " else "keys: the AI works (${working.joinToString(", ") { it.substringBefore(" ") }}) · "
+            head + parts.joinToString(" · ")
         }
     } catch (e: Exception) {
         "keys: ${e.javaClass.simpleName}: ${e.message ?: "no answer"}"

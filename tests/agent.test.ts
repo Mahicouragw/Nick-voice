@@ -1654,3 +1654,30 @@ test('a plan that stops at "look" continues instead of claiming success', async 
   assert.ok(verbs.includes('open_app'), 'it opened the app');
   assert.ok(verbs.includes('scroll'), `it kept going after the look: ${verbs.join(',')}`);
 });
+
+/**
+ * An unreachable host is not a stale model name.
+ *
+ * The diagnostics pasted from the Lenovo tablet read:
+ *   keys: gemini · key ok, model name out of date · ollama · key ok, model name out of date
+ * for two providers whose only fault was that nothing answered — `getaddrinfo ENOTFOUND`
+ * contains the words "not found", so transport failures were classified as model problems
+ * and the person was told to fix a model name that was never wrong. Meanwhile Groq answered
+ * in 520 ms, which means the assistant had a working brain the whole time.
+ */
+test('a connection failure is classified as unreachable, not as a model name', async () => {
+  const { isModelProblem } = await import('../server/llm.ts');
+
+  for (const message of [
+    'fetch failed: getaddrinfo ENOTFOUND localhost',
+    'connect ECONNREFUSED 127.0.0.1:11434',
+    'socket hang up',
+    'network error',
+    'The operation was aborted due to timeout',
+  ]) {
+    assert.equal(isModelProblem(message), false, `"${message}" is not a model problem`);
+  }
+
+  // and a real 404 still is one
+  assert.equal(isModelProblem('404: models/gemini-9 is not available to new users'), true);
+});

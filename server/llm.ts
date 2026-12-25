@@ -268,7 +268,21 @@ export function modelFor(cfg: ProviderConfig): string {
 /** True when an error means "this model name is not usable on this key". */
 export function isModelProblem(message: string): boolean {
   const m = message.toLowerCase();
-  if (m.includes('timed out') || m.includes('quota') || m.includes('rate limit')) return false;
+  /**
+   * A connection that never opened is not a model problem.
+   *
+   * `getaddrinfo ENOTFOUND` contains "not found", so an unreachable Ollama host was
+   * reported as "the model name is out of date" — and asking a provider to list models it
+   * cannot reach made it look like every key was stale at once. The transport failures come
+   * first, because they poison the vocabulary of every message below them.
+   */
+  if (
+    /(enotfound|econnrefused|econnreset|eai_again|fetch failed|network|getaddrinfo|socket|unreachable|timed out|timeout|quota|rate limit|429|503|502|504)/.test(
+      m,
+    )
+  ) {
+    return false;
+  }
   return [
     'not found',
     'not supported',
