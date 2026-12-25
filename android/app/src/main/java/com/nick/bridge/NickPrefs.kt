@@ -183,6 +183,14 @@ object NickPrefs {
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("speak_ack", on).apply()
     }
 
+    /** 70..130 % — how fast Nick talks. 95 is a person, not a radio. */
+    fun speechRate(ctx: Context): Int =
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getInt("speech_rate", 95).coerceIn(70, 130)
+
+    fun setSpeechRate(ctx: Context, percent: Int) {
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putInt("speech_rate", percent.coerceIn(70, 130)).apply()
+    }
+
     fun localEars(ctx: Context): Boolean =
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("local_ears", true)
 

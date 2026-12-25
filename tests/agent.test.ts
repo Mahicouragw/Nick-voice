@@ -284,7 +284,7 @@ test('action speed scales the waits, and the session limit is enforced', async (
     media: () => device.simState.files,
   });
   const result = await runner.run('take a selfie');
-  assert.match(result.stopped ?? '', /session limit/i);
+  assert.match(result.stopped ?? '', /too long/i, 'the runaway guard says what it is');
   const said = events.filter((e) => e.type === 'assistant').map((e) => e.text).join(' ');
   assert.match(said, /stopping/i);
 });
@@ -1596,4 +1596,61 @@ test('a 2026 catalogue is ranked correctly, and OpenRouter never picks a paid mo
     null,
     'a key with no chat model returns null, not Whisper',
   );
+});
+
+/**
+ * A plan that ends with "look" is a checkpoint, not the end of the job.
+ *
+ * Reported from the phone: "open Instagram, tap Reels and scroll down" ran
+ * `open → wait → look`, said "Done — opened Instagram", and stopped. The model had asked to
+ * look at the screen, which is what it is supposed to do; the runner read the end of the plan
+ * as the end of the task.
+ */
+test('a plan that stops at "look" continues instead of claiming success', async () => {
+  const device = new SimDevice(initialState());
+  const events: AgentEvent[] = [];
+  let turn = 0;
+
+  const planner = {
+    name: 'spy',
+    canRepair: false,
+    repair: async () => null,
+    plan: async (ctx: { done?: string[] }) => {
+      turn++;
+      if (turn === 1) {
+        return {
+          say: 'Opening Instagram.',
+          source: 'llm' as const,
+          steps: [
+            { verb: 'open_app', app: 'com.instagram.android' },
+            { verb: 'wait', ms: 10 },
+            { verb: 'look' },
+          ] as Action[],
+        };
+      }
+      // second turn: the rest of the instruction, and note that it is told what was done
+      assert.ok((ctx.done ?? []).some((d) => /open/i.test(d)), 'the continuation is told what already happened');
+      return {
+        say: 'Now Reels and a scroll.',
+        source: 'llm' as const,
+        steps: [{ verb: 'scroll', direction: 'down' }] as Action[],
+      };
+    },
+  };
+
+  const runner = new AgentRunner({
+    device,
+    planner: planner as never,
+    onEvent: (e) => events.push(e),
+    approve: async () => true,
+    memory: [],
+    media: () => device.simState.files,
+  });
+
+  const result = await runner.run('open Instagram and tap Reels and scroll down');
+  assert.equal(turn, 2, 'the planner was asked what was left');
+  assert.equal(result.ok, true);
+  const verbs = events.filter((e) => e.type === 'action').map((e) => e.action!.verb);
+  assert.ok(verbs.includes('open_app'), 'it opened the app');
+  assert.ok(verbs.includes('scroll'), `it kept going after the look: ${verbs.join(',')}`);
 });

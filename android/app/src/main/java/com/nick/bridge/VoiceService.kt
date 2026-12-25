@@ -1145,7 +1145,38 @@ class VoiceService : Service() {
         val wanted = Voice.localeFor(this, saidLang)
         val available = runCatching { engine.isLanguageAvailable(wanted) }
             .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
-        runCatching { engine.language = if (available >= TextToSpeech.LANG_AVAILABLE) wanted else fallback }
+        val speech = if (available >= TextToSpeech.LANG_AVAILABLE) wanted else fallback
+        runCatching { engine.language = speech }
+
+        /**
+         * The best voice the phone already has — no key, no quota, no subscription.
+         *
+         * Android ships several voices per language and the difference between them is the
+         * difference between a robot and a person: the network ("hd"/"wavenet"/"neural")
+         * voices of Speech services by Google are far better than the compact offline ones,
+         * and they are free. This picks the highest-quality voice for the language, keeps
+         * the offline voice when no network voice exists (so it still talks on a train), and
+         * speaks at 95 % — a person's pace, not a radio's.
+         */
+        runCatching {
+            val voices = engine.voices.orEmpty()
+            fun score(v: android.speech.tts.Voice): Int {
+                var n = v.quality * 10
+                val name = v.name.lowercase(Locale.ROOT)
+                if (listOf("network", "wavenet", "neural", "hd").any { name.contains(it) }) n += 12
+                if (name.contains("compact")) n -= 15
+                if (!v.isNetworkConnectionRequired) n += 6
+                if (v.locale == speech) n += 8
+                return n
+            }
+            val best = voices
+                .filter { it.locale.language == speech.language && !it.isNetworkConnectionRequired }
+                .plus(voices.filter { it.locale.language == speech.language && it.isNetworkConnectionRequired })
+                .maxByOrNull { score(it) }
+            if (best != null) engine.voice = best
+            engine.setSpeechRate(NickPrefs.speechRate(this) / 100f)
+            engine.setPitch(1.0f)
+        }
     }
 
     /* ---------------------------------------------------------- notification */
