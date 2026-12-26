@@ -42,6 +42,10 @@ class TalkActivity : AppCompatActivity() {
     private lateinit var transcript: TextView
     private lateinit var mic: Button
 
+    private val AUTO_LANGS = listOf("te-IN", "en-IN", "hi-IN")
+    private var autoAt = 0
+    @Volatile private var pinnedLang: String? = null
+
     /** the live bar, shown when live mode is on */
     private lateinit var liveBar: LinearLayout
     private lateinit var liveToggle: Button
@@ -240,7 +244,7 @@ class TalkActivity : AppCompatActivity() {
 
     /** After Nick finishes a sentence, the mic comes back without a tap. */
     private fun resumeAfterSpeaking() {
-        if (live) {
+        if (live && !NickPrefs.handsFree(this)) {
             wantListening = false
             runOnUiThread { liveTalk.text = "🎤 Tap to speak" }
             return
@@ -292,13 +296,25 @@ class TalkActivity : AppCompatActivity() {
 
     private fun intent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        // the chosen language, or the phone's own — which for this person is
-        // usually not English. Both extras are set because engines disagree about
-        // which one they honour.
+        /**
+         * Auto is "any of my languages", never "the tablet's language".
+         *
+         * This screen kept the old rule — `Locale.getDefault()` — after the service was
+         * fixed, and this is the screen the person talks to. On a Lenovo set to English that
+         * meant Telugu was never listened for: the transcript came back in English, the model
+         * answered in English, and the voice read English. The three languages are tried in
+         * turn, and the one that produces words is kept for the rest of the conversation.
+         */
         val chosen = Voice.choice(this@TalkActivity)
-        val tag = if (chosen == Voice.Choice.AUTO) Locale.getDefault().toLanguageTag() else chosen.tag
+        val auto = chosen == Voice.Choice.AUTO
+        val tag = if (auto) pinnedLang ?: AUTO_LANGS[autoAt % AUTO_LANGS.size] else chosen.tag
         putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, tag)
+        if (auto) {
+            putExtra("android.speech.extra.ENABLE_LANGUAGE_DETECTION", true)
+            putStringArrayListExtra("android.speech.extra.LANGUAGE_DETECTION_ALLOWED_LANGUAGES", ArrayList(AUTO_LANGS))
+            putExtra("android.speech.extra.LANGUAGE_SWITCH_ALLOWED", true)
+        }
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         // stop guessing when the person stops talking: this is what makes it feel
@@ -318,6 +334,14 @@ class TalkActivity : AppCompatActivity() {
                 override fun onResults(results: Bundle?) {
                     val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()?.trim()
+                    // the script is the honest signal: Telugu in, Telugu out, from now on
+                    if (!text.isNullOrBlank() && Voice.choice(this@TalkActivity) == Voice.Choice.AUTO) {
+                        val heard = Voice.detect(text)
+                        if (heard != "en-IN") {
+                            pinnedLang = heard
+                            autoAt = 0
+                        }
+                    }
                     if (text.isNullOrEmpty()) {
                         restartIfWanted()
                         return
@@ -329,7 +353,20 @@ class TalkActivity : AppCompatActivity() {
                     // silence and noise are normal; being denied is not
                     when (error) {
                         SpeechRecognizer.ERROR_NO_MATCH,
-                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> restartIfWanted()
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                            /**
+                             * Nothing understood in this language: ask the next one.
+                             *
+                             * A Telugu sentence spoken into an English recogniser comes back
+                             * as nothing at all — or as invented English. Rotating on the
+                             * silence is what turns "Auto" from a label into a behaviour.
+                             */
+                            if (Voice.choice(this@TalkActivity) == Voice.Choice.AUTO && pinnedLang == null) {
+                                autoAt = (autoAt + 1) % AUTO_LANGS.size
+                                status.text = "listening in ${AUTO_LANGS[autoAt]}"
+                            }
+                            restartIfWanted()
+                        }
 
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                             wantListening = false
@@ -373,8 +410,9 @@ class TalkActivity : AppCompatActivity() {
      */
     private fun resumeListening() {
         if (busy || base == null) return
-        // live = one press, one sentence, then silence again
-        if (live) {
+        // Live mode is hands-free: it listens again by itself, like a person who is
+        // still in the conversation. The press-to-talk bubble is the quiet option.
+        if (live && !NickPrefs.handsFree(this)) {
             wantListening = false
             mic.text = "🎤 Tap and speak"
             runOnUiThread { liveTalk.text = "🎤 Tap to speak" }
@@ -394,7 +432,7 @@ class TalkActivity : AppCompatActivity() {
     }
 
     private fun restartIfWanted() {
-        if (live) return
+        if (live && !NickPrefs.handsFree(this)) return
         if (!wantListening || busy) return
         // the recogniser ends after every sentence; that is not a reason to stop
         runCatching { recognizer?.cancel(); recognizer?.startListening(intent()) }
@@ -423,10 +461,16 @@ class TalkActivity : AppCompatActivity() {
              */
             NickPrefs.setListening(this, false)
             runCatching { stopService(Intent(this, VoiceService::class.java)) }
-            wantListening = false
-            mic.text = "🎤 Tap and speak"
-            status.text = "live · press 🎤 to speak · otherwise silent"
-            toast("Live — press 🎤 when you want to say something")
+            if (NickPrefs.handsFree(this)) {
+                startListening()
+                status.text = "live · listening — speak whenever you like"
+                toast("Live — just talk. I will listen and answer.")
+            } else {
+                wantListening = false
+                mic.text = "🎤 Tap and speak"
+                status.text = "live · press 🎤 to speak · otherwise silent"
+                toast("Live — press 🎤 when you want to say something")
+            }
         } else {
             stopListening()
             NickPrefs.setListening(this, true)
@@ -491,6 +535,7 @@ class TalkActivity : AppCompatActivity() {
         }
         busy = true
         stopListening()
+        if (NickPrefs.beepStart(this)) Sounds.start()
         mic.text = "… Nick is working"
         append("\nYou: $goal")
         saidLang = Voice.tagFor(this, goal)

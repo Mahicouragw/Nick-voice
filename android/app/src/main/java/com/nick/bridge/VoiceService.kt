@@ -1084,6 +1084,8 @@ class VoiceService : Service() {
         busy = true
         busyUntil = System.currentTimeMillis() + 90_000
         setState(State.COMMAND_PROCESSING)
+        // the one sound in the app: a soft tink that the request was taken (no device tones)
+        if (NickPrefs.beepStart(this)) Sounds.start()
         saidLang = Voice.tagFor(this, goal)
         note("working: $goal")
         runCatching { recognizer?.cancel() }

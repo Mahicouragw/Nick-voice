@@ -132,7 +132,7 @@ class SettingsActivity : AppCompatActivity() {
         /* -------------------------------------------------------------- voice */
 
         root.addView(sectionTitle("Voice"))
-        root.addView(paragraph("Two short tones, generated on the phone — nothing is downloaded and no third-party audio is used. The start tone means \"heard you\", the completion tone means \"done\", and it never plays for a failed action."))
+        root.addView(paragraph("One soft tink when a request starts — generated on the phone, so it is not one of the device's notification sounds. Nothing plays when the answer lands or when something fails."))
         voiceBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(voiceBox)
 
@@ -284,7 +284,21 @@ class SettingsActivity : AppCompatActivity() {
                 if (it) VoiceService.sayForTest(this, acknowledgement())
             },
         )
-        box.addView(toggle("Wake word required", NickPrefs.wakeRequired(this)) {
+        /**
+         * The two switches that decide who can talk to Nick.
+         *
+         * Hands-free on: like Gemini Live — it listens, answers and listens again without a
+         * press. Hands-free off: it only listens while the microphone is held down, which is
+         * the quiet way to keep a phone in a room.
+         */
+        box.addView(
+            toggle("Hands-free conversation (listen and answer without pressing)", NickPrefs.handsFree(this)) { on ->
+                NickPrefs.setHandsFree(this, on)
+                showVoice()
+            },
+        )
+        box.addView(
+            toggle("Wake word required", NickPrefs.wakeRequired(this)) {
             NickPrefs.setWakeRequired(this, it)
             showVoice()
         })

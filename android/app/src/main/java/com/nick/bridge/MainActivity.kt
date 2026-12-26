@@ -109,10 +109,15 @@ class MainActivity : AppCompatActivity() {
         }
 
         connectButton = Button(this).apply { text = "Connect" }
-        // talking happens in the console: the phone is the hands and eyes, the
-        // conversation and the model are on the server
-        val bConsole = Button(this).apply { text = "Talk to Nick (opens the console)" }
-        val bTalk = Button(this).apply { text = "🎤 Talk to Nick" }
+        /**
+         * One screen, three things.
+         *
+         * The console button is gone, and so are the diagnostics that used to sit here: the
+         * server's health, the bridge probe, the model line and the key line are ours, not the
+         * person's. What is left is what a person uses — talk, settings, and (only when there
+         * is no server yet) connect. Everything technical lives in Settings.
+         */
+        val bTalk = Button(this).apply { text = "🎤 Talk with Nick" }
         val bSettings = Button(this).apply { text = "Settings & updates" }
         val bDisconnect = Button(this).apply { text = "Disconnect" }
         val bWhy = Button(this).apply { text = "Why is it not connecting?" }
@@ -142,13 +147,7 @@ class MainActivity : AppCompatActivity() {
             requestPermissionsThenScreenShare()
             NickLink.stop()
             NickLink.start(this)
-        }
-
-        bConsole.setOnClickListener {
-            val ws = NickPrefs.url(this) ?: return@setOnClickListener toast("Set the server first")
-            val http = ws.replaceFirst("wss://", "https://").replaceFirst("ws://", "http://")
-                .substringBefore("/bridge").trimEnd('/')
-            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(http))) }
+            connectButton.visibility = View.GONE
         }
 
         bTalk.setOnClickListener { startActivity(Intent(this, TalkActivity::class.java)) }
@@ -224,16 +223,19 @@ class MainActivity : AppCompatActivity() {
         }
 
         root.addView(status)
-        root.addView(whyLine)
-        root.addView(whereLine)
         root.addView(urlField)
-        listOf(connectButton, bWhy, bAlways, bWake, bTalk, bConsole, bSettings, bDisconnect, bChange).forEach { root.addView(it) }
+        if (NickPrefs.url(this) == null) {
+            // the only time a server address is a user's problem is when there is none
+            root.addView(connectButton)
+        }
+        root.addView(bTalk)
+        root.addView(bSettings)
         setContentView(root)
 
         root.addView(
             TextView(this).apply {
-                text = "Tap Talk to Nick and speak — the phone listens, acts and answers out loud. " +
-                    "The console in Chrome does the same thing with a bigger screen."
+                text = "Tap Talk with Nick, press Live, and just speak. Settings has the wake word, " +
+                    "the permissions and updates."
                 textSize = 12f
                 setPadding(0, 24, 0, 0)
             },
