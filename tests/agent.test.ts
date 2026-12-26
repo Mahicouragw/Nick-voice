@@ -2020,3 +2020,58 @@ test('typing goes into a text field, never into a button', async () => {
   const sim = await readFile('shared/device/simulator.ts', 'utf8');
   assert.match(sim, /node\?\.editable\) this\.focusFor\(node\)/, 'the simulator focuses a field, not a button');
 });
+
+/**
+ * "It is always responding, listening, listening."
+ *
+ * The name used to match anywhere in a sentence, so a video, a lyric or a Telugu sentence with
+ * "నిక్" inside it woke the assistant — and the spoken "yes?" made it sound like it was
+ * answering the television. Two rules now: the name has to be at the start, and the name alone
+ * is never answered out loud.
+ */
+test('the wake word must come first, and is never answered with a spoken "yes?"', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const service = await readFile('android/app/src/main/java/com/nick/bridge/VoiceService.kt', 'utf8');
+
+  const start = service.indexOf('fun hasWakeWord(');
+  const body = service.slice(start, service.indexOf('fun withoutWakeWord('));
+  assert.match(body, /take\(3\)/, 'only the first three words are the call');
+  assert.match(service, /awakeWindowOpen\(\)/, 'follow-ups need the window, not a stray name');
+
+  const prefs = await readFile('android/app/src/main/java/com/nick/bridge/NickPrefs.kt', 'utf8');
+  assert.match(
+    prefs,
+    /getBoolean\("speak_ack", false\)/,
+    'the spoken acknowledgement is off by default',
+  );
+});
+
+/**
+ * "It is typing tinnava in such such, but not where I want."
+ *
+ * Several fields on one screen: a search box at the top, a composer at the bottom. Picking the
+ * first editable in tree order is how a message ends up in the search box.
+ */
+test('when a screen has several fields, the message box wins over the search box', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const service = await readFile(
+    'android/app/src/main/java/com/nick/bridge/NickAccessibilityService.kt',
+    'utf8',
+  );
+
+  assert.match(service, /private fun bestEditable/, 'there is a choice to make');
+  const body = service.slice(service.indexOf('private fun bestEditable'), service.indexOf('private fun focusedNode('));
+  assert.match(body, /message\|reply\|comment\|caption\|chat/, 'a message box says what it is');
+  assert.match(body, /r\.bottom\.toDouble\(\) \/ screenHeight/, 'and the composer is the one at the bottom');
+  assert.ok(body.includes('maxByOrNull'), 'the best field wins, not the first one');
+});
+
+test('the prompt tells the model the text after "type" is literal, and the field is the composer', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const planner = await readFile('shared/agent/planner.ts', 'utf8');
+  const system = planner.slice(planner.indexOf('const SYSTEM ='), planner.indexOf('export class LlmPlanner'));
+
+  assert.match(system, /exactly\s*\n?what they said after the word type/i, 'the literal text rule');
+  assert.match(system, /composer/i, 'and which field it goes in');
+  assert.match(system, /never into a button/i, 'and never a button');
+});

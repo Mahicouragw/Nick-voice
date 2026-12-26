@@ -199,8 +199,19 @@ class VoiceService : Service() {
         /** only the fallback when a preference is unreadable; NickPrefs.awakeMs is the truth */
         private const val AWAKE_MS = 45_000L
 
-        fun hasWakeWord(text: String): Boolean =
-            WAKE.containsMatchIn(text) || WAKE_TELUGU.containsMatchIn(text) || WAKE_HINDI.containsMatchIn(text)
+        /**
+         * The name has to be at the start of the sentence.
+         *
+         * It used to match anywhere, which meant a television, a song lyric or a Telugu
+         * sentence with "నిక్" buried in it woke the assistant — the report was "it is always
+         * responding, listening, listening" while a video was playing. A person calls an
+         * assistant by name first and then speaks; the name in the middle of a sentence is
+         * part of that sentence.
+         */
+        fun hasWakeWord(text: String): Boolean {
+            val head = text.trim().split(Regex("\\s+")).take(3).joinToString(" ")
+            return WAKE.containsMatchIn(head) || WAKE_TELUGU.containsMatchIn(head) || WAKE_HINDI.containsMatchIn(head)
+        }
 
         /** The sentence with the wake word taken out of the front. */
         fun withoutWakeWord(text: String): String =
@@ -1012,6 +1023,11 @@ class VoiceService : Service() {
         }
 
         val command = withoutWakeWord(text)
+        if (!pressed && !saidWake && !awakeWindowOpen()) {
+            // the name was somewhere in the middle: that is a sentence about Nick, not to him
+            resume()
+            return
+        }
         if (pressed) {
             // one press, one sentence: whatever happens next, the ears close afterwards
             pressNow = false
@@ -1040,6 +1056,15 @@ class VoiceService : Service() {
     }
 
     /** One word, in the language the phone is in. */
+    /**
+     * Is the conversation still open from the last wake?
+     *
+     * One name buys a short window of follow-ups — "నిక్, యూట్యూబ్ తెరువు" then "పాట వేయి" —
+     * and nothing more. Outside it, a sentence has to begin with the name.
+     */
+    private fun awakeWindowOpen(): Boolean =
+        !NickPrefs.wakeRequired(this) || System.currentTimeMillis() < awakeUntil
+
     private fun acknowledgement(): String = when (Locale.getDefault().language) {
         "te" -> "చెప్పండి"
         "hi" -> "हाँ, बोलिए"

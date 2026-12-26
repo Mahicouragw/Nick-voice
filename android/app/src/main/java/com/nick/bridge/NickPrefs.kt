@@ -228,8 +228,15 @@ object NickPrefs {
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("voice_muted", on).apply()
     }
 
+    /**
+     * Whether the name is answered out loud with "Yes?".
+     *
+     * Off by default now. Saying "Nick" is not a request, and a voice that says "yes?" every
+     * time it hears its name — over a video, in a room — is the "listening, listening" that was
+     * reported. The soft tink is the acknowledgement; the words come after the request.
+     */
     fun speakAck(ctx: Context): Boolean =
-        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("speak_ack", true)
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("speak_ack", false)
 
     fun setSpeakAck(ctx: Context, on: Boolean) {
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("speak_ack", on).apply()
