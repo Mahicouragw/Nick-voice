@@ -36,6 +36,13 @@ class NickApp : Application() {
         // an update APK that is already installed, or older than what is on the
         // device, is dead weight in the cache
         runCatching { Updater.cleanupStale(this) }
+
+        // The floating button is meant to be there when the phone comes back, not only until
+        // the next swipe. If the person switched it on and Android still allows the overlay,
+        // it is put back without asking.
+        runCatching {
+            if (NickPrefs.bubble(this) && BubbleService.canShow(this)) BubbleService.show(this)
+        }
     }
 
     private fun describe(thread: Thread, error: Throwable): String {

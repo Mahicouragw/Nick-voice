@@ -71,6 +71,9 @@ class VoiceService : Service() {
 
     companion object {
         const val ACTION_STOP = "com.nick.bridge.voice.STOP"
+
+        /** a press on the floating button: one sentence, no wake word, then quiet again */
+        const val ACTION_LISTEN = "com.nick.bridge.voice.LISTEN"
         private const val CHANNEL = "nick_voice"
         private const val NOTIF = 4311
 
@@ -114,6 +117,23 @@ class VoiceService : Service() {
         /** the current state, readable from the diagnostics screen */
         @Volatile var state: State = State.STOPPED
             private set
+
+        /**
+         * Pressed: listen for exactly one sentence.
+         *
+         * The bubble is the only control that exists over every app, so a press has to mean
+         * "I am talking now" without a name and without leaving the microphone open. The
+         * service is started if it is not running, and poked if it is.
+         */
+        fun listenOnce(ctx: Context) {
+            val service = instance
+            if (service != null) {
+                service.main.post { service.beginPress() }
+            } else {
+                val intent = Intent(ctx, VoiceService::class.java).setAction(ACTION_LISTEN)
+                if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent) else ctx.startService(intent)
+            }
+        }
 
         fun start(ctx: Context) {
             val intent = Intent(ctx, VoiceService::class.java)
@@ -255,6 +275,16 @@ class VoiceService : Service() {
 
     /** the language that actually produced words this conversation, if any */
     @Volatile private var pinnedLang: String? = null
+
+    /**
+     * Press mode.
+     *
+     * Between presses the microphone is closed — a live assistant that listens to a room is
+     * a live assistant that opens YouTube because the television said so. A press sets
+     * [pressNow] for exactly one sentence and [quiet] for everything after it.
+     */
+    @Volatile private var pressNow = false
+    @Volatile private var quiet = false
 
     /** set when the agent is waiting for a spoken yes/no */
     private var pendingConfirmId: String? = null
@@ -418,6 +448,11 @@ class VoiceService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_LISTEN) {
+            keepListening = true
+            beginPress()
+            return START_STICKY
+        }
         if (intent?.action == ACTION_STOP) {
             NickPrefs.setListening(this, false)
             VoiceRestart.cancel(this)
@@ -591,7 +626,13 @@ class VoiceService : Service() {
     }
 
     private fun resume() {
-        main.postDelayed({ if (keepListening && !busy && !speaking) listen() }, 250 + backoff)
+        main.postDelayed({
+            if (quiet) {
+                note("quiet · press the button to talk")
+                return@postDelayed
+            }
+            if (keepListening && !busy && !speaking) listen()
+        }, 250 + backoff)
     }
 
     /**
@@ -646,8 +687,27 @@ class VoiceService : Service() {
     }
 
     /** Throw the recogniser away and build a new one — the only cure for a dead one. */
+    /**
+     * A press on the bubble: open the ears for one sentence.
+     *
+     * No wake word is needed for that sentence (the finger is the wake word), and the ears
+     * close again by themselves — [quiet] stays set until the next press.
+     */
+    private fun beginPress() {
+        pressNow = true
+        quiet = false
+        awakeUntil = System.currentTimeMillis() + NickPrefs.awakeMs(this)
+        setState(State.COMMAND_LISTENING)
+        note("listening — say it now")
+        rebuild()
+    }
+
     private fun rebuild() {
         if (!keepListening) return
+        if (quiet) {
+            note("quiet · press the button to talk")
+            return
+        }
         discarding()
         listen()
     }
@@ -928,13 +988,19 @@ class VoiceService : Service() {
         // room. Once awake it stays awake long enough for a follow-up sentence —
         // "hey nick, open YouTube" then "play lofi" needs one greeting, not two.
         val saidWake = hasWakeWord(text)
-        val awake = saidWake || System.currentTimeMillis() < awakeUntil || !NickPrefs.wakeRequired(this)
+        val pressed = pressNow
+        val awake = pressed || saidWake || System.currentTimeMillis() < awakeUntil || !NickPrefs.wakeRequired(this)
         if (!awake) {
             resume()
             return
         }
 
         val command = withoutWakeWord(text)
+        if (pressed) {
+            // one press, one sentence: whatever happens next, the ears close afterwards
+            pressNow = false
+            quiet = true
+        }
         if (saidWake) {
             awakeUntil = System.currentTimeMillis() + NickPrefs.awakeMs(this)
             // heard, not answered: a pip says "go on" without talking over you

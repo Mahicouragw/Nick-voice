@@ -223,6 +223,41 @@ class SettingsActivity : AppCompatActivity() {
             NickPrefs.setAwakeMs(this, next)
             showVoice()
         })
+        /**
+         * The floating button.
+         *
+         * This is the one control that is there while another app is in front and Nick's own
+         * screen is shut — press it, say one sentence, and it goes quiet again. It needs
+         * "display over other apps", which Android will not grant from a normal prompt, so the
+         * toggle asks for the setting and says what it did.
+         */
+        box.addView(
+            toggle("Floating microphone button (over other apps)", NickPrefs.bubble(this)) { on ->
+                if (on && !BubbleService.canShow(this)) {
+                    NickPrefs.setBubble(this, false)
+                    android.widget.Toast
+                        .makeText(this, "Turn on \"Display over other apps\" for Nick, then flip this again", android.widget.Toast.LENGTH_LONG)
+                        .show()
+                    runCatching {
+                        startActivity(
+                            android.content.Intent(
+                                android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                android.net.Uri.parse("package:$packageName"),
+                            ),
+                        )
+                    }
+                    showVoice()
+                    return@toggle
+                }
+                NickPrefs.setBubble(this, on)
+                if (on) BubbleService.show(this) else BubbleService.hide(this)
+                showVoice()
+            },
+        )
+        if (NickPrefs.bubble(this) && !BubbleService.canShow(this)) {
+            box.addView(paragraph("The button is switched on but Android is blocking it: allow \"Display over other apps\" for Nick."))
+        }
+
         box.addView(
             toggle("On-device wake word (offline)", NickPrefs.localEars(this)) {
                 NickPrefs.setLocalEars(this, it)
