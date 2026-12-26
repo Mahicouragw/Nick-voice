@@ -42,6 +42,12 @@ class TalkActivity : AppCompatActivity() {
     private lateinit var transcript: TextView
     private lateinit var mic: Button
 
+    /** the live bar, shown when live mode is on */
+    private lateinit var liveBar: LinearLayout
+    private lateinit var liveToggle: Button
+    private lateinit var muteButton: Button
+    private var live = false
+
     @Volatile private var wantListening = false
     @Volatile private var busy = false
     private var base: String? = null
@@ -98,6 +104,50 @@ class TalkActivity : AppCompatActivity() {
             setOnClickListener { toggleListening() }
         }
         root.addView(mic)
+
+        /**
+         * Live mode, on the phone.
+         *
+         * The bar the person asked for, in the app rather than in the browser: camera and
+         * screen as real requests to look, the microphone as a switch, mute as a switch, stop
+         * as the way out. Live means one thing only — the loop stays open, so every sentence
+         * is a command and nobody has to say "Nick" again between them.
+         */
+        live = NickPrefs.liveMode(this)
+        liveToggle = Button(this).apply {
+            isAllCaps = false
+            text = if (live) "● Live mode on" else "◎ Live mode"
+            setOnClickListener { setLive(!live) }
+        }
+        root.addView(liveToggle)
+
+        liveBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = if (live) android.view.View.VISIBLE else android.view.View.GONE
+        }
+        fun liveButton(label: String, onClick: () -> Unit): Button =
+            Button(this).apply {
+                text = label
+                isAllCaps = false
+                textSize = 12f
+                setPadding(6, 0, 6, 0)
+                setOnClickListener { onClick() }
+            }.also { liveBar.addView(it) }
+
+        liveButton("📷 Camera") { askToLook(camera = true) }
+        liveButton("🖥 Screen") { askToLook(camera = false) }
+        liveButton(if (wantListening) "🎤 Listening" else "🎤 Microphone") {
+            if (wantListening) stopListening() else startListening()
+        }
+        muteButton = liveButton(if (NickPrefs.voiceMuted(this)) "🔇 Muted" else "🔊 Sound") {
+            val muted = !NickPrefs.voiceMuted(this)
+            NickPrefs.setVoiceMuted(this, muted)
+            muteButton.text = if (muted) "🔇 Muted" else "🔊 Sound"
+            if (muted) runCatching { tts?.stop() }
+            toast(if (muted) "Nick will stay quiet — the ears are still on" else "Nick can speak again")
+        }
+        liveButton("⏹ Stop") { stopRun() }
+        root.addView(liveBar)
 
         root.addView(Button(this).apply {
             text = "Stop Nick"
@@ -324,6 +374,38 @@ class TalkActivity : AppCompatActivity() {
 
     /* -------------------------------------------------------------------- run */
 
+    /** Turn the room on or off: open the loop, or hang it up. */
+    private fun setLive(on: Boolean) {
+        live = on
+        NickPrefs.setLiveMode(this, on)
+        liveToggle.text = if (on) "● Live mode on" else "◎ Live mode"
+        liveBar.visibility = if (on) android.view.View.VISIBLE else android.view.View.GONE
+        if (on) {
+            startListening()
+            toast("Live — just speak. No need to say my name.")
+        } else {
+            stopListening()
+        }
+    }
+
+    /**
+     * "What do you see?" — a real request to the agent, not a switch that pretends.
+     *
+     * The camera button asks the phone for one frame through the accessibility service's own
+     * camera verb; the screen button asks for a screenshot. Saying so out loud is the point:
+     * a live mode that silently starts a camera is not a feature.
+     */
+    private fun askToLook(camera: Boolean) {
+        if (!live) return
+        val goal = if (camera) {
+            "look through the camera and tell me in one short sentence what you see"
+        } else {
+            "look at my screen and tell me in one short sentence what is on it"
+        }
+        toast(if (camera) "Camera: one frame" else "Screen: one look")
+        send(goal)
+    }
+
     private fun send(goal: String) {
         val base = base ?: return
         if (busy) {
@@ -448,6 +530,8 @@ class TalkActivity : AppCompatActivity() {
     private fun speak(text: String) {
         val said = Voice.speakable(text)
         if (said.isEmpty()) return
+        // muted means muted: the transcript still updates, the speaker stays off
+        if (NickPrefs.voiceMuted(this)) return
         applyTtsLanguage(Locale.getDefault())
         speaking = true
         runCatching {

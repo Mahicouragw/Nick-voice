@@ -176,6 +176,31 @@ object NickPrefs {
      * answered: a full command is acknowledged by the tone, never by talking over the
      * person who is still speaking.
      */
+    /* ---------------------------------------------------------------- live mode */
+
+    /**
+     * Live mode: the conversation that does not need the wake word.
+     *
+     * Off by default, because a microphone that is open without being asked is the one thing
+     * an assistant must never do. On, the screen is a room with Nick in it: every sentence is
+     * a command, the answers come back out loud, and the buttons on the bar are the only
+     * things that change that.
+     */
+    fun liveMode(ctx: Context): Boolean =
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("live_mode", false)
+
+    fun setLiveMode(ctx: Context, on: Boolean) {
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("live_mode", on).apply()
+    }
+
+    /** Nick's own voice, muted. The ears stay on: muting is not the same as hanging up. */
+    fun voiceMuted(ctx: Context): Boolean =
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("voice_muted", false)
+
+    fun setVoiceMuted(ctx: Context, on: Boolean) {
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("voice_muted", on).apply()
+    }
+
     fun speakAck(ctx: Context): Boolean =
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("speak_ack", true)
 

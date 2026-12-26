@@ -1832,3 +1832,58 @@ test('the language of a sentence is decided by its script and its words', async 
   assert.equal(nextListenLang('auto', 'hi-IN', 7), 'hi-IN');
   assert.equal(nextListenLang('en-IN', 'te-IN', 2), 'en-IN', 'an explicit choice is never overridden');
 });
+
+/* ------------------------------------------------- language, and the transport */
+
+/**
+ * A Telugu question answered in English is the complaint that keeps coming back, so it is
+ * checked rather than hoped for: one more ask, with the demand in front.
+ */
+test('a Telugu request that is answered in English is asked for again in Telugu', async () => {
+  const { LlmPlanner, scriptOf } = await import('../shared/agent/planner.ts');
+  const seen: string[] = [];
+  let calls = 0;
+
+  const chat = async (messages: Array<{ role: string; content: unknown }>) => {
+    calls++;
+    const user = String((messages[1] as any).content ?? '');
+    seen.push(user);
+    // the first answer ignores the language; the second one obeys the reminder
+    if (calls === 1) return JSON.stringify({ say: 'Opening Instagram.', steps: [{ verb: 'open_app', app: 'com.instagram.android' }] });
+    return JSON.stringify({ say: 'ఇన్‌స్టాగ్రామ్ తెరుస్తున్నాను.', steps: [{ verb: 'open_app', app: 'com.instagram.android' }] });
+  };
+
+  const planner = new LlmPlanner(chat as never);
+  const plan = await planner.plan({
+    goal: 'ఇన్‌స్టాగ్రామ్ తెరువు',
+    screen: { title: 'Home', nodes: [] } as never,
+    media: [],
+    memory: [],
+  } as never);
+
+  assert.equal(calls, 2, 'it asked once more instead of answering in the wrong language');
+  assert.ok(seen[1].includes('WRONG LANGUAGE'), 'and said exactly what was wrong');
+  assert.match(plan.say, /[\u0C00-\u0C7F]/, 'the answer is Telugu');
+  assert.equal(plan.steps?.length, 1, 'with the same step');
+  assert.equal(scriptOf('open chey'), 'en', 'script detection is about the script, not the words');
+});
+
+test('playing, pausing and skipping are transport calls, not a new search', () => {
+  for (const [text, control] of [
+    ['next', 'next'],
+    ['next song', 'next'],
+    ['skip this', 'next'],
+    ['previous', 'previous'],
+    ['pause', 'pause'],
+    ['resume', 'play'],
+    ['अगला', 'next'],
+    ['ఆపు', 'pause'],
+  ] as const) {
+    const plan = matchRecipe(text, { media: [] });
+    assert.equal(plan?.recipeId, 'media.transport', `"${text}" is a transport command`);
+    assert.equal((plan!.steps[0] as { control: string }).control, control, `"${text}" → ${control}`);
+  }
+
+  // and a sentence that is not a bare transport word still goes to a plan
+  assert.notEqual(matchRecipe('next photo in the story', { media: [] })?.recipeId, 'media.transport');
+});

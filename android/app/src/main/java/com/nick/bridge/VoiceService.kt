@@ -811,7 +811,12 @@ class VoiceService : Service() {
                     }
                     diag = "heard nothing · listening in ${pinnedLang ?: autoLangs[autoAt % autoLangs.size]}"
                     if (!heardSinceStart && quietStreak % 4 == 3) main.post { rebuild() }
-                    if (quietStreak >= 6 && !englishFallback) {
+                    // In Auto the rotation below is already trying every language; forcing
+                    // English as well would undo it and leave a Telugu speaker with an
+                    // English-only recogniser for the rest of the day.
+                    if (quietStreak >= 6 && !englishFallback &&
+                        Voice.choice(this@VoiceService) != Voice.Choice.AUTO
+                    ) {
                         englishFallback = true
                         note("trying English recognition")
                         rebuild()
@@ -1129,6 +1134,8 @@ class VoiceService : Service() {
     private fun speak(text: String) {
         val said = Voice.speakable(text)
         if (said.isEmpty()) return
+        // muted is muted: the notification still shows the answer, the speaker stays off
+        if (NickPrefs.voiceMuted(this)) return
         // Nick must never be the thing he hears next: the spotter lets go of the
         // microphone for the length of the answer, and the recogniser never runs then.
         WakeEars.pause()

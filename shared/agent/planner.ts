@@ -199,6 +199,31 @@ type ChatFn = (
   opts?: { json?: boolean },
 ) => Promise<string>;
 
+/**
+ * The script somebody is writing in.
+ *
+ * The model is told to mirror the language, and mostly it does. "Mostly" is not a rule: a
+ * Telugu question answered in English is the complaint that keeps coming back, so the answer
+ * is checked against this and asked for again when it ignores it.
+ */
+export function scriptOf(text: string): 'te' | 'hi' | 'en' {
+  if (/[\u0C00-\u0C7F]/.test(text)) return 'te';
+  if (/[\u0900-\u097F]/.test(text)) return 'hi';
+  return 'en';
+}
+
+const SCRIPT_RANGE: Record<'te' | 'hi', RegExp> = { te: /[\u0C00-\u0C7F]/, hi: /[\u0900-\u097F]/ };
+
+const LANGUAGE_NAMES: Record<'te' | 'hi', { name: string; rule: string }> = {
+  te: { name: 'Telugu', rule: 'తెలుగు లిపిలో రాయాలి — write every sentence in Telugu script' },
+  hi: { name: 'Hindi', rule: 'हर वाक्य देवनागरी में लिखें — write every sentence in Devanagari' },
+};
+
+/** true when the sentence is actually written in that script */
+function inScript(text: string, want: 'te' | 'hi'): boolean {
+  return SCRIPT_RANGE[want].test(text);
+}
+
 const SYSTEM = `You are Nick, an agent that controls an Android phone by looking at its screen and performing actions.
 You do not chat about what you would do — you emit actions, one screen at a time.
 
@@ -344,6 +369,16 @@ export class LlmPlanner implements Planner {
       convo,
       '',
       `GOAL: ${ctx.goal}`,
+      ...(() => {
+        const lang = scriptOf(ctx.goal);
+        if (lang === 'en') return [];
+        const { name, rule } = LANGUAGE_NAMES[lang];
+        return [
+          '',
+          `THEY ARE SPEAKING ${name.toUpperCase()}. ${rule}. Proper nouns may stay in English;`,
+          `nothing else may. An English sentence here is a wrong answer, not a style choice.`,
+        ];
+      })(),
       '',
       'SCREEN:',
       screenDigest(ctx.screen),
@@ -380,7 +415,30 @@ export class LlmPlanner implements Planner {
       ],
       { json: true },
     );
-    return parsePlan(raw);
+    const plan = parsePlan(raw);
+    /**
+     * The mirror-language rule, enforced instead of hoped for.
+     *
+     * If the person wrote Telugu and the answer came back in English, ask once more with the
+     * demand in front of it. One extra call, only when it is needed, and the answer can then
+     * be spoken by a Telugu voice instead of an English one reading Telugu words.
+     */
+    const want = scriptOf(ctx.goal);
+    if (want !== 'en' && plan.say.trim() && !inScript(plan.say, want)) {
+      const hard = `${text}\n\nWRONG LANGUAGE. Your "say" was English. Rewrite it in ${LANGUAGE_NAMES[want].name} script, keeping the same steps. JSON only.`;
+      const retry = await this.chat(
+        [
+          { role: 'system', content: SYSTEM },
+          { role: 'user', content: hard },
+        ],
+        { json: true },
+      ).catch(() => '');
+      const again = retry ? parsePlan(retry) : null;
+      if (again?.say && inScript(again.say, want)) {
+        return { ...again, steps: again.steps?.length ? again.steps : plan.steps };
+      }
+    }
+    return plan;
   }
 
   async plan(ctx: PlanContext): Promise<Plan> {
