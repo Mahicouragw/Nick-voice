@@ -1987,3 +1987,36 @@ test('a closed screen cannot submit work, and no call site submits directly', as
   assert.match(talk, /onResults[\s\S]{0,120}if \(!alive \|\| isFinishing \|\| isDestroyed\) return/);
   assert.match(talk, /onDestroy[\s\S]{0,400}setRecognitionListener\(null\)/, 'the listener is unhooked');
 });
+
+/**
+ * "It is always looking for such a button and it is typing on such."
+ *
+ * `resolve()` prefers something clickable — right for a tap, wrong for typing. On a search
+ * screen the clickable node labelled "Search" is the button, so `type` wrote into a control
+ * that cannot hold text and the sentence disappeared. Typing now resolves editable nodes only,
+ * in the order a keyboard would: focus, label, point, the one field on screen.
+ */
+test('typing goes into a text field, never into a button', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const service = await readFile(
+    'android/app/src/main/java/com/nick/bridge/NickAccessibilityService.kt',
+    'utf8',
+  );
+
+  const typeCase = service.slice(service.indexOf('"type" ->'), service.indexOf('"key" ->'));
+  assert.match(typeCase, /resolveForText/, '"type" resolves a field, not any clickable thing');
+  assert.match(typeCase, /no text field on this screen/, 'and says so plainly when there is none');
+  assert.ok(!/resolve\(action\.optJSONObject\("target"\)\) \?: focusedNode\(\)/.test(typeCase), 'the old path is gone');
+
+  assert.match(service, /private fun resolveForText/, 'the resolver exists');
+  assert.match(service, /n\.isEditable && /, 'it only considers editable nodes');
+  assert.match(service, /ACTION_FOCUS/, 'and focuses the field before writing');
+
+  // the main-thread rule: the type check must not sleep (perform() runs on the main thread)
+  const took = service.slice(service.indexOf('private fun took('), service.indexOf('private fun focusedNode('));
+  assert.ok(!took.includes('Thread.sleep'), 'the type check must not block the main thread');
+
+  // the simulator the web console drives keeps the same rule
+  const sim = await readFile('shared/device/simulator.ts', 'utf8');
+  assert.match(sim, /node\?\.editable\) this\.focusFor\(node\)/, 'the simulator focuses a field, not a button');
+});

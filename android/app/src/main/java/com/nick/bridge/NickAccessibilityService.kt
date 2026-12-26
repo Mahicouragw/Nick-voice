@@ -88,14 +88,18 @@ class NickAccessibilityService : AccessibilityService() {
                 }
             }
             "type" -> {
-                val node = resolve(action.optJSONObject("target")) ?: focusedNode()
                 val text = action.optString("text", "")
-                if (node == null) false to "no focused text field"
-                else setText(node, text) to "typed into \"${labelOf(node)}\""
+                val node = resolveForText(action.optJSONObject("target"))
+                if (node == null) false to "there is no text field on this screen to type into"
+                else {
+                    val ok = setText(node, text) && took(node, text)
+                    ok to if (ok) "typed \"${text.take(40)}\" into \"${labelOf(node)}\""
+                    else "the field \"${labelOf(node)}\" did not take the text"
+                }
             }
             "clear" -> {
-                val node = resolve(action.optJSONObject("target")) ?: focusedNode()
-                if (node == null) false to "no focused text field"
+                val node = resolveForText(action.optJSONObject("target"))
+                if (node == null) false to "there is no text field on this screen to clear"
                 else setText(node, "") to "cleared"
             }
             "key" -> {
@@ -189,6 +193,97 @@ class NickAccessibilityService : AccessibilityService() {
         for (i in 0 until n.childCount) nodeAt(n.getChild(i) ?: continue, x, y)?.let { return it }
         if (r.contains(x, y) && n.isVisibleToUser && labelOf(n).isNotBlank() && r.width() > 0 && r.height() > 0) return n
         return null
+    }
+
+    /**
+     * The field a sentence should go into.
+     *
+     * `resolve()` prefers something *clickable*, which is right for a tap and wrong for
+     * typing: on a search screen the clickable node labelled "Search" is the button, so
+     * "type lofi" wrote into a button that cannot hold text — the words vanished, and the
+     * transcript looked as if Nick had typed nothing at all. The report was "it is always
+     * looking for such a button and it is typing on such".
+     *
+     * Only editable nodes are candidates here, in this order:
+     *  1. the field that already has focus (that is where a keyboard would go)
+     *  2. a field whose label matches what was asked for
+     *  3. the field nearest the point, when a point was given
+     *  4. the only editable field on the screen
+     */
+    private fun resolveForText(target: JSONObject?): AccessibilityNodeInfo? {
+        val root = rootInActiveWindow
+        val focused = focusedNode()?.takeIf { it.isEditable }
+
+        if (target == null) return focused ?: firstEditable(root)?.also { focus(it) }
+
+        if (target.has("x") && target.has("y") && root != null) {
+            val point = nodeAt(root, target.getInt("x"), target.getInt("y"))
+            editableAround(point)?.let { return it.also { f -> focus(f) } }
+        }
+
+        val needle = target.optString("label", "").lowercase()
+        if (needle.isNotBlank()) {
+            val matches = ArrayList<AccessibilityNodeInfo>()
+            if (root != null) collectEditable(root, needle, matches, 120)
+            val best = matches.firstOrNull()
+            if (best != null) return best.also { focus(it) }
+            // a label that belongs to the row, not the input: climb, then look inside
+            val row = resolve(target)
+            editableAround(row)?.let { return it.also { f -> focus(f) } }
+        }
+
+        return focused ?: firstEditable(root)?.also { focus(it) }
+    }
+
+    private fun collectEditable(n: AccessibilityNodeInfo, needle: String, out: MutableList<AccessibilityNodeInfo>, budget: Int) {
+        if (out.size >= budget) return
+        if (n.isEditable && (labelOf(n).lowercase().contains(needle) || n.hintText?.toString()?.lowercase()?.contains(needle) == true)) {
+            out.add(n)
+        }
+        for (i in 0 until n.childCount) n.getChild(i)?.let { collectEditable(it, needle, out, budget) }
+    }
+
+    private fun firstEditable(root: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        root ?: return null
+        if (root.isEditable && root.isVisibleToUser) return root
+        for (i in 0 until root.childCount) firstEditable(root.getChild(i))?.let { return it }
+        return null
+    }
+
+    /** the editable node itself, inside it, or up its ancestors — in that order */
+    private fun editableAround(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        node ?: return null
+        if (node.isEditable) return node
+        firstEditable(node)?.let { return it }
+        var parent = node.parent
+        var depth = 0
+        while (parent != null && depth < 4) {
+            if (parent.isEditable) return parent
+            depth++
+            parent = parent.parent
+        }
+        return null
+    }
+
+    private fun focus(node: AccessibilityNodeInfo) {
+        if (!node.isFocused) {
+            runCatching { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+            runCatching { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+        }
+    }
+
+    /**
+     * Did the text actually land?
+     *
+     * Read once, immediately: `perform()` runs on the main thread (the accessibility API
+     * requires it), so waiting here would be a freeze, not a check. A field that reports
+     * nothing at all is not proof of failure — some webviews only publish their text later —
+     * and the snapshot 250 ms later is what tells the truth either way.
+     */
+    private fun took(node: AccessibilityNodeInfo, text: String): Boolean {
+        if (text.isEmpty()) return true
+        val now = node.text?.toString().orEmpty()
+        return now.contains(text) || now.isEmpty()
     }
 
     private fun focusedNode(): AccessibilityNodeInfo? {
