@@ -238,6 +238,24 @@ class VoiceService : Service() {
     @Volatile private var speakingUntil = 0L
     @Volatile private var saidLang = "en-IN"
 
+    /**
+     * AUTO means "any of these", not "whatever the tablet is set to".
+     *
+     * This was the bug behind "I selected Auto and it only understands English": in AUTO the
+     * recogniser was opened with `Locale.getDefault()`, which on this person's Lenovo is
+     * en-IN. Telugu was never listened for, so the transcript arrived in English, the model
+     * answered in English, and the voice spoke English — three symptoms, one wrong tag.
+     *
+     * Now AUTO is a short list, asked one at a time and remembered: the first language that
+     * produces words is pinned for the conversation, and a run of silence moves to the next
+     * one. On Android 14+ the recogniser's own language detection is asked for as well.
+     */
+    private val autoLangs = listOf("te-IN", "en-IN", "hi-IN")
+    private var autoAt = 0
+
+    /** the language that actually produced words this conversation, if any */
+    @Volatile private var pinnedLang: String? = null
+
     /** set when the agent is waiting for a spoken yes/no */
     private var pendingConfirmId: String? = null
 
@@ -707,9 +725,22 @@ class VoiceService : Service() {
     private fun intent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
         val chosen = Voice.choice(this@VoiceService)
-        val tag = if (englishFallback) "en-IN" else if (chosen == Voice.Choice.AUTO) Locale.getDefault().toLanguageTag() else chosen.tag
+        val auto = chosen == Voice.Choice.AUTO && !englishFallback
+        val tag = when {
+            englishFallback -> "en-IN"
+            auto -> pinnedLang ?: autoLangs[autoAt % autoLangs.size]
+            else -> chosen.tag
+        }
         putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, tag)
+        if (auto) {
+            // API 34+: let the recogniser switch languages itself. String keys on purpose —
+            // an older recogniser ignores extras it does not know, and the rotation below
+            // still works there.
+            putExtra("android.speech.extra.ENABLE_LANGUAGE_DETECTION", true)
+            putStringArrayListExtra("android.speech.extra.LANGUAGE_DETECTION_ALLOWED_LANGUAGES", ArrayList(autoLangs))
+            putExtra("android.speech.extra.LANGUAGE_SWITCH_ALLOWED", true)
+        }
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
@@ -750,6 +781,14 @@ class VoiceService : Service() {
                 resume()
                 return
             }
+            if (Voice.choice(this@VoiceService) == Voice.Choice.AUTO) {
+                val heard = Voice.detect(text)
+                if (heard != "en-IN") {
+                    pinnedLang = heard
+                    autoAt = 0
+                    note("heard ${Voice.choice(this@VoiceService).label} · $heard")
+                }
+            }
             handle(text)
         }
 
@@ -764,7 +803,13 @@ class VoiceService : Service() {
                     // not an error in the app's sense: either the room was quiet or the
                     // recogniser has gone deaf, and only the second one needs a rest
                     quietStreak++
-                    diag = "heard nothing · ${if (backoff > 0) "retrying in ${backoff / 1000}s" else "listening"}"
+                    // nothing recognisable in this language — ask the next one
+                    if (Voice.choice(this@VoiceService) == Voice.Choice.AUTO && pinnedLang == null &&
+                        !englishFallback && quietStreak % 3 == 0
+                    ) {
+                        autoAt = (autoAt + 1) % autoLangs.size
+                    }
+                    diag = "heard nothing · listening in ${pinnedLang ?: autoLangs[autoAt % autoLangs.size]}"
                     if (!heardSinceStart && quietStreak % 4 == 3) main.post { rebuild() }
                     if (quietStreak >= 6 && !englishFallback) {
                         englishFallback = true
@@ -1087,6 +1132,9 @@ class VoiceService : Service() {
         // Nick must never be the thing he hears next: the spotter lets go of the
         // microphone for the length of the answer, and the recogniser never runs then.
         WakeEars.pause()
+        // The language of the *answer*: a Telugu question answered in Telugu gets a Telugu
+        // voice, and an English one gets English, in the same conversation.
+        saidLang = Voice.tagFor(this, said)
         applyLanguage(Locale.getDefault())
         // ask for the audio only for as long as the answer takes: a ducked song is fine,
         // a song stopped for a whole conversation is not
