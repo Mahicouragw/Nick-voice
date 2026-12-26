@@ -260,6 +260,10 @@ The type step writes into a text FIELD, never into a button. Two rules:
     {"verb":"type","text":"..."} — it goes into the focused field
   - otherwise tap the field first, then type. A control called "Search", "Send" or "Go" is a
     button: typing into it does nothing at all, and the person sees their sentence vanish.
+When the person says "type <something>" or dictates a message, the text to write is exactly
+what they said after the word type — not a summary of it, not the whole request, and not the
+sentence you would reply with. In a messaging app the field is the one at the bottom of the
+screen (the composer), not the search box at the top.
 Never type a password, an OTP, a card number or a PIN.
 
 INSIDE AN APP — the patterns that work

@@ -245,9 +245,44 @@ class NickAccessibilityService : AccessibilityService() {
 
     private fun firstEditable(root: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
         root ?: return null
-        if (root.isEditable && root.isVisibleToUser) return root
-        for (i in 0 until root.childCount) firstEditable(root.getChild(i))?.let { return it }
-        return null
+        val all = ArrayList<AccessibilityNodeInfo>()
+        collectEditables(root, all, 200)
+        return bestEditable(all)
+    }
+
+    private fun collectEditables(n: AccessibilityNodeInfo, out: MutableList<AccessibilityNodeInfo>, budget: Int) {
+        if (out.size >= budget) return
+        if (n.isEditable && n.isVisibleToUser) out.add(n)
+        for (i in 0 until n.childCount) n.getChild(i)?.let { collectEditables(it, out, budget) }
+    }
+
+    /**
+     * Which field, when there are several.
+     *
+     * A messaging screen has a search box at the top and a composer at the bottom, and typing
+     * the person's sentence into the search box is the reported "it is typing tinnava in such
+     * such, but not where I want". The composer is the field the app itself calls a message
+     * box, and it is the one nearest the bottom of the screen; a search field says so in its
+     * label. Both signals, never the order the tree happens to be in.
+     */
+    private fun bestEditable(candidates: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        if (candidates.isEmpty()) return null
+        if (candidates.size == 1) return candidates[0]
+        val screenHeight = resources.displayMetrics.heightPixels.coerceAtLeast(1)
+        val screenWidth = resources.displayMetrics.widthPixels.coerceAtLeast(1)
+        fun score(n: AccessibilityNodeInfo): Double {
+            val label = (labelOf(n) + " " + (n.hintText?.toString() ?: "")).lowercase()
+            var score = 0.0
+            if (Regex("message|reply|comment|caption|chat|type a message|send a message|what do you want|search")
+                    .containsMatchIn(label)) score += 40
+            if (Regex("message|reply|comment|chat").containsMatchIn(label)) score += 25
+            val r = android.graphics.Rect().also { n.getBoundsInScreen(it) }
+            // the composer sits at the bottom and spans the width
+            score += (r.bottom.toDouble() / screenHeight) * 30
+            score += (r.width().toDouble() / screenWidth) * 10
+            return score
+        }
+        return candidates.maxByOrNull { score(it) }
     }
 
     /** the editable node itself, inside it, or up its ancestors — in that order */
