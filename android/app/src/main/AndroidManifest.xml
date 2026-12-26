@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- the floating microphone button, over other apps -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- "Always listen" is the whole product; this is how the person can stop the
          phone optimising it away. Asked for from Settings, never silently. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
@@ -118,6 +120,12 @@
         <!-- The eyes: MediaProjection frames for the vision fallback. -->
         <service
             android:name=".VoiceService"
+            android:foregroundServiceType="microphone"
+            android:exported="false" />
+
+        <!-- The button that is always there: tap it, talk, it goes quiet again. -->
+        <service
+            android:name=".BubbleService"
             android:foregroundServiceType="microphone"
             android:exported="false" />
 

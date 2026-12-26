@@ -193,6 +193,19 @@ object NickPrefs {
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("live_mode", on).apply()
     }
 
+    /**
+     * The floating button, over other apps.
+     *
+     * The one control that works while a different app is in front and Nick's own screen is
+     * closed — like Gemini's, which is the only reason a press-to-talk assistant is usable.
+     */
+    fun bubble(ctx: Context): Boolean =
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("bubble", false)
+
+    fun setBubble(ctx: Context, on: Boolean) {
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("bubble", on).apply()
+    }
+
     /** Nick's own voice, muted. The ears stay on: muting is not the same as hanging up. */
     fun voiceMuted(ctx: Context): Boolean =
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("voice_muted", false)

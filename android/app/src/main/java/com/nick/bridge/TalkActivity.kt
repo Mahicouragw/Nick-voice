@@ -409,6 +409,10 @@ class TalkActivity : AppCompatActivity() {
         liveToggle.text = if (on) "● Live mode on" else "◎ Live mode"
         liveBar.visibility = if (on) android.view.View.VISIBLE else android.view.View.GONE
         if (on) {
+            // Entering live is a request to talk, not an instruction to be silent: an old
+            // mute left over from a previous session is why the volume "was not coming".
+            NickPrefs.setVoiceMuted(this, false)
+            muteButton.text = "🔊 Sound"
             /**
              * One microphone at a time.
              *

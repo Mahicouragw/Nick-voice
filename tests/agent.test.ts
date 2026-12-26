@@ -1917,3 +1917,30 @@ test('the phone makes no sound effects: no ToneGenerator, no chime calls', async
   assert.ok(!/AudioTrack|ToneGenerator/.test(sounds), 'Sounds.kt contains no audio engine');
   assert.match(sounds, /No sound effects/, 'and says why');
 });
+
+/**
+ * The button over other apps.
+ *
+ * Gemini Live is usable because pressing it does not require opening an app. The same rule
+ * here: a floating bubble that exists over every app, that listens for exactly one sentence
+ * and then closes the microphone. What can be checked here is the contract — the overlay
+ * permission is declared, the service is declared with the microphone foreground type, and
+ * the press path never needs the wake word.
+ */
+test('the floating button is declared, and a press listens once without the wake word', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const dir = 'android/app/src/main/java/com/nick/bridge';
+
+  const manifest = await readFile('android/app/src/main/AndroidManifest.xml', 'utf8');
+  assert.match(manifest, /SYSTEM_ALERT_WINDOW/, 'the overlay permission is declared');
+  assert.match(manifest, /\.BubbleService[\s\S]{0,120}foregroundServiceType="microphone"/, 'the bubble is a microphone service');
+
+  const bubble = await readFile(`${dir}/BubbleService.kt`, 'utf8');
+  assert.match(bubble, /TYPE_APPLICATION_OVERLAY/, 'a real overlay, not a notification');
+  assert.match(bubble, /listenOnce/, 'a tap asks the service for one sentence');
+
+  const service = await readFile(`${dir}/VoiceService.kt`, 'utf8');
+  assert.match(service, /ACTION_LISTEN/, 'the press has its own action');
+  assert.match(service, /pressNow/, 'and it is honoured without the wake word');
+  assert.match(service, /quiet = true/, 'after the sentence the ears close again');
+});
