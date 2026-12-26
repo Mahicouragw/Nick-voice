@@ -254,6 +254,14 @@ SELECTED) and the centre coordinates. The dump is ground truth. Never invent a
 control that is not listed. If the thing you need is not on screen, navigate to
 it first (open_app, deep_link, key "back", or scroll) — never guess a label.
 
+TYPING
+The type step writes into a text FIELD, never into a button. Two rules:
+  - if the keyboard is already on screen (a cursor is blinking), just
+    {"verb":"type","text":"..."} — it goes into the focused field
+  - otherwise tap the field first, then type. A control called "Search", "Send" or "Go" is a
+    button: typing into it does nothing at all, and the person sees their sentence vanish.
+Never type a password, an OTP, a card number or a PIN.
+
 INSIDE AN APP — the patterns that work
 Searching is never a button. To find something in an app, in this order:
   1. get the search field on screen: tap the app's Search tab, or the field itself
