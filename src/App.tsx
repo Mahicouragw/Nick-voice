@@ -3,9 +3,12 @@ import { Phone } from './components/Phone.tsx';
 import { Trace } from './components/Trace.tsx';
 import { SettingsPanel } from './components/Settings.tsx';
 import { CameraPanel } from './components/CameraPanel.tsx';
+import { LiveBar } from './components/LiveBar.tsx';
+import { useLive } from './live.ts';
 import {
   bootstrap,
   confirm as confirmAction,
+  lookAt,
   resetDevice,
   saveSettings,
   stopRun,
@@ -61,7 +64,11 @@ export default function App() {
               push({ type: 'thought', text: `paused for your approval — ${e.confirm.detail}`, at: Date.now() });
               return;
             }
-            if (e.type === 'assistant' && e.text) speakRef.current(e.text);
+            if (e.type === 'assistant' && e.text) {
+              // in live mode the answer is spoken by the bar, which picks the voice for the
+              // language of the sentence; otherwise the page's own speaker does it
+              (liveOnRef.current ? liveSayRef.current : speakRef.current)(e.text);
+            }
             if (e.type === 'summary' && e.data?.screen) setScreen(e.data.screen);
             push(e);
           },
@@ -97,6 +104,51 @@ export default function App() {
   });
   const speakRef = useRef(voice.speak);
   speakRef.current = voice.speak;
+
+  /**
+   * Live mode is the same agent with its senses on: the browser's microphone as the ears,
+   * the camera or the shared screen as the eyes, and the speaker for the answer. The bar is
+   * the only new surface — the rest of the app does not know the difference.
+   */
+  const live = useLive({
+    onCommand: (text) => {
+      if (isStopPhrase(text)) {
+        void halt();
+        return;
+      }
+      if (/\b(no|nope|don'?t|do not|cancel)\b/i.test(text) && pendingRef.current) {
+        void decide(false);
+        return;
+      }
+      if (/\b(yes|yeah|go ahead|do it|approve|okay|ok)\b/i.test(text) && pendingRef.current) {
+        void decide(true);
+        return;
+      }
+      void send(text);
+    },
+  });
+
+  const [liveOn, setLiveOn] = useState(false);
+  const liveOnRef = useRef(false);
+  liveOnRef.current = liveOn;
+  const liveSayRef = useRef(live.say);
+  liveSayRef.current = live.say;
+
+  /** "What do you see?" — a real picture, sent to the model, answered out loud. */
+  const describe = useCallback(async () => {
+    const shot = live.grab();
+    if (!shot) {
+      push({ type: 'error', text: 'turn the camera or screen on first, then ask me again', at: Date.now() });
+      return;
+    }
+    try {
+      const seen = await lookAt(shot.dataUrl, 'Describe what you see in two short sentences. If it is a screen, read the important text.');
+      push({ type: 'assistant', text: seen.text, at: Date.now() });
+      live.say(seen.text);
+    } catch (err) {
+      push({ type: 'error', text: (err as Error).message, at: Date.now() });
+    }
+  }, [live, push]);
 
   const pendingRef = useRef<Pending | null>(null);
   pendingRef.current = pending;
@@ -186,6 +238,18 @@ export default function App() {
           >
             {voice.listening ? '● listening' : '◌ listen'}
           </button>
+          <button
+            className={`ghost ${liveOn ? 'on' : ''}`}
+            onClick={() => {
+              const next = !liveOn;
+              setLiveOn(next);
+              live.flip(next);
+            }}
+            aria-pressed={liveOn}
+            title="Live mode — camera, screen, microphone, speaker and stop, on one bar"
+          >
+            {liveOn ? '● live' : '◎ live'}
+          </button>
           <button className="ghost" onClick={() => setPanel('camera')} title="Camera and screen share">
             ◉ watch
           </button>
@@ -236,6 +300,8 @@ export default function App() {
           Basic mode — recipes only. <button className="link" onClick={() => setPanel('settings')}>Settings → Connect a model</button>
         </div>
       )}
+
+      {liveOn && <LiveBar live={{ ...live, videoRef: live.videoRef }} onDescribe={() => void describe()} />}
 
       <main className="grid">
         <section className="stage">

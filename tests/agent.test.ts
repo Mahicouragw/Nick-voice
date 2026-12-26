@@ -1806,3 +1806,29 @@ test('playing something on Spotify types the words rather than tapping Search', 
     );
   }
 });
+
+/* ------------------------------------------------------------- the language rule */
+
+/**
+ * "Auto" must mean "any of my languages", not "the device's language".
+ *
+ * The paste that started this: Auto selected, Telugu spoken, English heard — because the
+ * Android recogniser was opened with `Locale.getDefault()`. The browser bar has the same
+ * rule, so the rule itself is tested once here.
+ */
+test('the language of a sentence is decided by its script and its words', async () => {
+  const { detectLang, nextListenLang, AUTO_ORDER } = await import('../src/lang.ts');
+
+  assert.equal(detectLang('నీ పేరేంటి'), 'te-IN');
+  assert.equal(detectLang('స్పాటిఫై లో పాట వేయి'), 'te-IN');
+  assert.equal(detectLang('open chey'), 'te-IN', 'romanised Telugu is Telugu');
+  assert.equal(detectLang('youtube kholo'), 'hi-IN', 'romanised Hindi is Hindi');
+  assert.equal(detectLang('नमस्ते'), 'hi-IN');
+  assert.equal(detectLang('open Spotify and play motivation mix'), 'en-IN');
+
+  // auto: what was understood last wins, otherwise a shortlist — never the browser locale
+  assert.equal(nextListenLang('auto', null, 0), 'te-IN');
+  assert.equal(nextListenLang('auto', null, 1), AUTO_ORDER[1]);
+  assert.equal(nextListenLang('auto', 'hi-IN', 7), 'hi-IN');
+  assert.equal(nextListenLang('en-IN', 'te-IN', 2), 'en-IN', 'an explicit choice is never overridden');
+});
