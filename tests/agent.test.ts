@@ -1908,14 +1908,26 @@ test('the phone makes no sound effects: no ToneGenerator, no chime calls', async
       !source.includes('ToneGenerator('),
       `${file} must not create a ToneGenerator`,
     );
-    const calls = source.match(/Sounds\.(start|wake|done|failed|preview)\(\)/g) ?? [];
-    assert.equal(calls.length, 0, `${file} must not play a chime: ${calls.join(', ')}`);
+    // the one sound allowed is the soft tink at the start of a request — once, in the two
+    // places a request begins. Nothing on completion, nothing on failure.
+    const others = source.match(/Sounds\.(wake|done|failed|preview)\(\)/g) ?? [];
+    assert.equal(others.length, 0, `${file} must not play anything but the start tink: ${others.join(', ')}`);
+    const starts = source.match(/Sounds\.start\(\)/g) ?? [];
+    assert.ok(starts.length <= 1, `${file} plays the start tink at most once per request`);
   }
 
-  // and the object itself is a set of no-ops, with the reason written down
+  /**
+   * The one sound allowed: a soft note generated at runtime.
+   *
+   * The person asked for exactly this — "the kind Gemini makes before it starts, not the ones
+   * on the device". So: no ToneGenerator anywhere, and `Sounds` must compute its own samples
+   * rather than play a notification sound.
+   */
   const sounds = await readFile(`${dir}/Sounds.kt`, 'utf8');
-  assert.ok(!/AudioTrack|ToneGenerator/.test(sounds), 'Sounds.kt contains no audio engine');
-  assert.match(sounds, /No sound effects/, 'and says why');
+  assert.ok(!sounds.includes('ToneGenerator'), 'no device tones');
+  assert.match(sounds, /AudioTrack/, 'the note is generated, not borrowed');
+  assert.match(sounds, /sin\(/, 'the samples are computed');
+  assert.match(sounds, /a soft tink|soft "tink"|quiet one/i, 'and the reason is written down');
 });
 
 /**

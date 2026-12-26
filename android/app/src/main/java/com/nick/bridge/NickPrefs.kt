@@ -194,6 +194,20 @@ object NickPrefs {
     }
 
     /**
+     * Hands-free: the microphone stays in the conversation.
+     *
+     * On, live mode behaves like Gemini Live — it listens, answers, and listens again without
+     * a press. Off, it behaves like a walkie-talkie: press the button, say one sentence, and
+     * the microphone closes. Both are honest; this is which one the person asked for.
+     */
+    fun handsFree(ctx: Context): Boolean =
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("hands_free", true)
+
+    fun setHandsFree(ctx: Context, on: Boolean) {
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("hands_free", on).apply()
+    }
+
+    /**
      * The floating button, over other apps.
      *
      * The one control that works while a different app is in front and Nick's own screen is
