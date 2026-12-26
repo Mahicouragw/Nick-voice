@@ -1956,3 +1956,34 @@ test('the floating button is declared, and a press listens once without the wake
   assert.match(service, /pressNow/, 'and it is honoured without the wake word');
   assert.match(service, /quiet = true/, 'after the sentence the ears close again');
 });
+
+/**
+ * The crash from the paste: a recogniser callback after the screen closed.
+ *
+ * ```
+ * RejectedExecutionException: Task …TalkActivity$$ExternalSyntheticLambda16 rejected from
+ * ThreadPoolExecutor[Terminated, pool size = 0]  at TalkActivity.send(TalkActivity.kt:340)
+ * ```
+ *
+ * `onResults` arrived on the main thread after `onDestroy` had shut the executor down, and the
+ * submit threw. Every screen with a background executor now has one guarded entry point, and
+ * this test keeps it that way — a future call site that submits directly fails here instead of
+ * on somebody's tablet.
+ */
+test('a closed screen cannot submit work, and no call site submits directly', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const dir = 'android/app/src/main/java/com/nick/bridge';
+
+  for (const file of ['TalkActivity.kt', 'VoiceService.kt', 'SettingsActivity.kt']) {
+    const source = await readFile(`${dir}/${file}`, 'utf8');
+    const direct = source.match(/io\.execute\(/g) ?? [];
+    assert.equal(direct.length, 1, `${file}: only the guard may call io.execute (found ${direct.length})`);
+    assert.match(source, /if \(!alive \|\| io\.isShutdown\) return/, `${file} checks the guard first`);
+    assert.match(source, /alive = false/, `${file} marks itself dead when it goes away`);
+  }
+
+  // and the callbacks refuse to act on a dead screen before they touch anything
+  const talk = await readFile(`${dir}/TalkActivity.kt`, 'utf8');
+  assert.match(talk, /onResults[\s\S]{0,120}if \(!alive \|\| isFinishing \|\| isDestroyed\) return/);
+  assert.match(talk, /onDestroy[\s\S]{0,400}setRecognitionListener\(null\)/, 'the listener is unhooked');
+});

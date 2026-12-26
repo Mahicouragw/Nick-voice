@@ -230,6 +230,20 @@ class VoiceService : Service() {
     }
 
     private val io = Executors.newSingleThreadExecutor()
+
+    /**
+     * Is the service still running?
+     *
+     * The same crash as the talk screen, one layer deeper: a recogniser or socket callback can
+     * arrive after `onDestroy`, and submitting work to an executor that has been shut down
+     * throws on the caller's thread. One flag, one entry point, no exceptions.
+     */
+    @Volatile private var alive = true
+
+    private fun background(block: () -> Unit) {
+        if (!alive || io.isShutdown) return
+        runCatching { io.execute(block) }
+    }
     private val main = Handler(Looper.getMainLooper())
 
     private var recognizer: SpeechRecognizer? = null
@@ -467,7 +481,9 @@ class VoiceService : Service() {
     override fun onDestroy() {
         running = false
         if (instance === this) instance = null
+        alive = false
         keepListening = false
+        runCatching { recognizer?.setRecognitionListener(null) }
         runCatching { recognizer?.destroy() }
         recognizer = null
         setState(State.STOPPED)
@@ -1037,7 +1053,7 @@ class VoiceService : Service() {
             pendingConfirmId = null
             if (b != null) {
                 note("approved")
-                io.execute { runCatching { AgentHttp.approve(b, NickLink.session, id, true) } }
+                background { runCatching { AgentHttp.approve(b, NickLink.session, id, true) } }
             }
             speak("Okay.")
             return
@@ -1046,7 +1062,7 @@ class VoiceService : Service() {
             pendingConfirmId = null
             if (b != null) {
                 note("refused")
-                io.execute { runCatching { AgentHttp.approve(b, NickLink.session, id, false) } }
+                background { runCatching { AgentHttp.approve(b, NickLink.session, id, false) } }
             }
             speak("Cancelled.")
             return
@@ -1091,7 +1107,7 @@ class VoiceService : Service() {
         runCatching { recognizer?.cancel() }
 
         val sessionId = NickLink.session
-        io.execute {
+        background {
             AgentHttp.run(
                 base = b,
                 session = sessionId,
