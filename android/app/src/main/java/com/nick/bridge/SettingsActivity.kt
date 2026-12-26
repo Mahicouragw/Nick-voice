@@ -36,6 +36,14 @@ class SettingsActivity : AppCompatActivity() {
 
     private val io = Executors.newSingleThreadExecutor()
 
+    /** the same guard as the talk screen: a closed screen does no work */
+    @Volatile private var alive = true
+
+    private fun background(block: () -> Unit) {
+        if (!alive || io.isShutdown) return
+        runCatching { io.execute(block) }
+    }
+
     private lateinit var aiLine: TextView
     private lateinit var versionLine: TextView
     private lateinit var noteLine: TextView
@@ -185,7 +193,7 @@ class SettingsActivity : AppCompatActivity() {
         root.addView(button("Run diagnostics") {
             UpdateLog.add(this, "—— diagnostics ——")
             showLog()
-            io.execute {
+            background {
                 Doctor.run(this) { line -> runOnUiThread { UpdateLog.add(this, line); showLog() } }
                 runOnUiThread { showLog() }
             }
@@ -461,7 +469,7 @@ class SettingsActivity : AppCompatActivity() {
     private fun checkAi() {
         val saved = NickPrefs.url(this) ?: run { aiLine.text = "No server saved yet."; return }
         aiLine.text = "Asking the server…"
-        io.execute {
+        background {
             val base = AgentHttp.base(saved)
             val answer = try {
                 val client = okhttp3.OkHttpClient.Builder()
@@ -499,7 +507,7 @@ class SettingsActivity : AppCompatActivity() {
     private fun findModel() {
         val saved = NickPrefs.url(this) ?: run { aiLine.text = "No server saved yet."; return }
         aiLine.text = "Finding a model the key can use…"
-        io.execute {
+        background {
             val base = AgentHttp.base(saved)
             val answer = try {
                 val client = okhttp3.OkHttpClient.Builder()
@@ -544,6 +552,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        alive = false
         io.shutdown()
         super.onDestroy()
     }
@@ -557,7 +566,7 @@ class SettingsActivity : AppCompatActivity() {
         noteLine.text = "Asking GitHub for the newest release…"
         noteLine.setTextColor(Color.DKGRAY)
 
-        io.execute {
+        background {
             val outcome = Updater.check(this)
             runOnUiThread {
                 outcome.fold(
@@ -623,7 +632,7 @@ class SettingsActivity : AppCompatActivity() {
         noteLine.setTextColor(Color.DKGRAY)
         noteLine.text = "Preparing ${release.versionName}…"
 
-        io.execute {
+        background {
             val outcome = runCatching {
                 // a half-finished attempt should not download 8 MB again
                 val cached = Updater.cachedFor(this, release)
@@ -716,7 +725,7 @@ class SettingsActivity : AppCompatActivity() {
 
         accessBox.addView(button("Test camera") {
             toast("Looking through the camera…")
-            io.execute {
+            background {
                 val frame = CameraFrame.dataUrl(this)
                 runOnUiThread {
                     if (frame == null) {

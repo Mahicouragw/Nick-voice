@@ -35,6 +35,27 @@ import java.util.concurrent.Executors
 class TalkActivity : AppCompatActivity() {
 
     private val io = Executors.newSingleThreadExecutor()
+
+    /**
+     * Is this screen still alive?
+     *
+     * The recogniser and the speech engine both deliver callbacks on the main thread *after*
+     * the screen is gone — that is how `onResults` reached `send()` with the executor already
+     * shut down, and the phone crashed with a RejectedExecutionException in the middle of a
+     * sentence. Any work that needs this screen must ask first.
+     */
+    @Volatile private var alive = true
+
+    /**
+     * Run in the background, or not at all.
+     *
+     * One place decides, so no future call site can forget: a finished screen does no work,
+     * and a rejected task is a shrug instead of a crash.
+     */
+    private fun background(block: () -> Unit) {
+        if (!alive || io.isShutdown) return
+        runCatching { io.execute(block) }
+    }
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
 
@@ -256,7 +277,11 @@ class TalkActivity : AppCompatActivity() {
     override fun onDestroy() {
         // leaving live mode behind must not leave the phone deaf
         if (live) runCatching { VoiceService.start(this) }
+        // this screen is over: no more callbacks may reach the executor below
+        alive = false
         wantListening = false
+        runCatching { recognizer?.cancel() }
+        runCatching { recognizer?.setRecognitionListener(null) }
         runCatching { recognizer?.destroy() }
         recognizer = null
         runCatching { tts?.stop(); tts?.shutdown() }
@@ -332,6 +357,7 @@ class TalkActivity : AppCompatActivity() {
                 }
 
                 override fun onResults(results: Bundle?) {
+                    if (!alive || isFinishing || isDestroyed) return
                     val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()?.trim()
                     // the script is the honest signal: Telugu in, Telugu out, from now on
@@ -350,6 +376,7 @@ class TalkActivity : AppCompatActivity() {
                 }
 
                 override fun onError(error: Int) {
+                    if (!alive || isFinishing || isDestroyed) return
                     // silence and noise are normal; being denied is not
                     when (error) {
                         SpeechRecognizer.ERROR_NO_MATCH,
@@ -528,6 +555,7 @@ class TalkActivity : AppCompatActivity() {
     }
 
     private fun send(goal: String) {
+        if (!alive || isFinishing || isDestroyed) return
         val base = base ?: return
         if (busy) {
             toast("Nick is still working on the last one")
@@ -541,7 +569,7 @@ class TalkActivity : AppCompatActivity() {
         saidLang = Voice.tagFor(this, goal)
         val sessionId = session
 
-        io.execute {
+        background {
             AgentHttp.run(
                 base = base,
                 session = sessionId,
@@ -619,11 +647,11 @@ class TalkActivity : AppCompatActivity() {
                 .setTitle("Nick wants to $detail")
                 .setMessage(reason)
                 .setPositiveButton("Do it") { _, _ ->
-                    io.execute { AgentHttp.approve(base, sessionId, id, true) }
+                    background { AgentHttp.approve(base, sessionId, id, true) }
                     append("\n(you approved: $detail)")
                 }
                 .setNegativeButton("No") { _, _ ->
-                    io.execute { AgentHttp.approve(base, sessionId, id, false) }
+                    background { AgentHttp.approve(base, sessionId, id, false) }
                     append("\n(you refused: $detail)")
                 }
                 .setCancelable(false)
@@ -634,7 +662,7 @@ class TalkActivity : AppCompatActivity() {
     private fun stopRun() {
         val base = base ?: return
         val sessionId = session
-        io.execute {
+        background {
             AgentHttp.stop(base, sessionId)
             runOnUiThread {
                 busy = false
