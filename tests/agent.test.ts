@@ -1887,3 +1887,33 @@ test('playing, pausing and skipping are transport calls, not a new search', () =
   // and a sentence that is not a bare transport word still goes to a plan
   assert.notEqual(matchRecipe('next photo in the story', { media: [] })?.recipeId, 'media.transport');
 });
+
+/**
+ * No device tones. Ever again.
+ *
+ * The person asked three times: the microphone's "ting ting" is not wanted, and live mode
+ * should sound like a person, not like a dialog box. The Kotlin side is silent by
+ * construction (every `Sounds` call is a no-op), so the only thing that can bring it back is
+ * a stray `ToneGenerator` or a new call to the sound object in a future change — which is
+ * exactly what this test refuses.
+ */
+test('the phone makes no sound effects: no ToneGenerator, no chime calls', async () => {
+  const { readdir, readFile } = await import('node:fs/promises');
+  const dir = 'android/app/src/main/java/com/nick/bridge';
+  const files = (await readdir(dir)).filter((f) => f.endsWith('.kt'));
+
+  for (const file of files) {
+    const source = await readFile(`${dir}/${file}`, 'utf8');
+    assert.ok(
+      !source.includes('ToneGenerator('),
+      `${file} must not create a ToneGenerator`,
+    );
+    const calls = source.match(/Sounds\.(start|wake|done|failed|preview)\(\)/g) ?? [];
+    assert.equal(calls.length, 0, `${file} must not play a chime: ${calls.join(', ')}`);
+  }
+
+  // and the object itself is a set of no-ops, with the reason written down
+  const sounds = await readFile(`${dir}/Sounds.kt`, 'utf8');
+  assert.ok(!/AudioTrack|ToneGenerator/.test(sounds), 'Sounds.kt contains no audio engine');
+  assert.match(sounds, /No sound effects/, 'and says why');
+});

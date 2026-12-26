@@ -215,16 +215,8 @@ class SettingsActivity : AppCompatActivity() {
     private fun showVoice() {
         val box = voiceBox ?: return
         box.removeAllViews()
-        box.addView(toggle("Start tone (heard you)", NickPrefs.beepStart(this)) { NickPrefs.setBeepStart(this, it); Sounds.start() })
-        box.addView(toggle("Completion tone (done)", NickPrefs.beepDone(this)) { NickPrefs.setBeepDone(this, it); Sounds.done() })
-        box.addView(button("Tone volume: ${NickPrefs.beepVolume(this)}%") {
-            val steps = listOf(20, 40, 60, 80, 100)
-            val next = steps.firstOrNull { it > NickPrefs.beepVolume(this) } ?: steps.first()
-            NickPrefs.setBeepVolume(this, next)
-            Sounds.setVolume(next)
-            Sounds.start()
-            showVoice()
-        })
+        // No tone volume: there are no tones any more. Nick makes no sound but the voice,
+        // which is the point — a beep is a machine announcing itself.
         box.addView(button("Conversation window: ${NickPrefs.awakeMs(this) / 1000} s without the name") {
             val steps = listOf(15_000L, 30_000L, 45_000L, 60_000L, 120_000L, 300_000L)
             val next = steps.firstOrNull { it > NickPrefs.awakeMs(this) } ?: steps.first()
