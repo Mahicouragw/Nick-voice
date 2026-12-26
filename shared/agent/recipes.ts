@@ -354,6 +354,42 @@ export const RECIPES: Recipe[] = [
   },
   {
     /**
+     * The transport, not a search.
+     *
+     * "next", "skip", "pause", "go back a song" are one `media` call each, and they work in
+     * every player at once because they go through the media session rather than a tap on one
+     * app's button. The old behaviour re-opened Spotify and searched for a song that was
+     * already playing — the reported "it searches even though the mix is already there".
+     */
+    id: 'media.transport',
+    title: 'Play, pause, next, previous',
+    build: (text) => {
+      const t = text.trim().replace(/[.!?]+$/, '');
+      const control = (() => {
+        if (/^(next( (song|track|one))?|skip( (this|song|track|it))?|forward|తరువాత|अगला|आगे|skip karo|agla gaana)$/i.test(t)) return 'next';
+        // never a bare "back": in a sentence about an app that means the Back button
+        if (/^(previous( (song|track|one))?|last (song|track)|पिछला|మునుపటి|pichla gaana)$/i.test(t)) return 'previous';
+        if (/^(pause|stop( the)? (music|song|playback)|रोको|ఆపు|pause karo|band karo)$/i.test(t)) return 'pause';
+        if (/^(play|resume|unpause|चलाओ|chalao|bajao)$/i.test(t)) return 'play';
+        return null;
+      })();
+      if (!control) return null;
+      const said: Record<string, string> = {
+        next: 'Next one.',
+        previous: 'Previous one.',
+        pause: 'Paused.',
+        play: 'Playing.',
+      };
+      return {
+        say: said[control],
+        source: 'recipe',
+        recipeId: 'media.transport',
+        steps: [{ verb: 'media', control: control as 'next' | 'previous' | 'pause' | 'play' }],
+      };
+    },
+  },
+  {
+    /**
      * "open Spotify and play <anything>".
      *
      * The old recipe only deep-linked a search and stopped there, so the model took over and
