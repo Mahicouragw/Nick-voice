@@ -167,9 +167,11 @@ class BubbleService : Service() {
     private fun paintBubble() {
         val view = bubble ?: return
         val (face, colour) = when (VoiceService.state) {
-            VoiceService.State.IDLE_LISTENING -> "…" to "#1f2937"
-            VoiceService.State.LISTENING_FOR_COMMAND -> "…" to "#1f2937"
-            VoiceService.State.COMMAND_PROCESSING -> "●" to "#1f2937"
+            VoiceService.State.IDLE_LISTENING,
+            VoiceService.State.COMMAND_LISTENING,
+            VoiceService.State.WAKE_WORD_DETECTED -> "…" to "#1f2937"
+            VoiceService.State.COMMAND_PROCESSING,
+            VoiceService.State.ACTION_EXECUTING -> "●" to "#1f2937"
             VoiceService.State.SPEAKING_RESPONSE,
             VoiceService.State.ACTIVATION_RESPONSE -> "🔊" to "#111318"
             else -> "🎤" to "#111318"
