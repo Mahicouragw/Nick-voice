@@ -945,7 +945,6 @@ class VoiceService : Service() {
             // acknowledged by the tone alone, because the person may still be speaking.
             awakeUntil = System.currentTimeMillis() + NickPrefs.awakeMs(this)
             setState(State.ACTIVATION_RESPONSE)
-            if (NickPrefs.beepStart(this)) Sounds.start()
             if (NickPrefs.speakAck(this)) speak(acknowledgement())
             resume()
             return
@@ -1019,7 +1018,6 @@ class VoiceService : Service() {
         busy = true
         busyUntil = System.currentTimeMillis() + 90_000
         setState(State.COMMAND_PROCESSING)
-        if (NickPrefs.beepStart(this)) Sounds.start()
         saidLang = Voice.tagFor(this, goal)
         note("working: $goal")
         runCatching { recognizer?.cancel() }
@@ -1038,7 +1036,6 @@ class VoiceService : Service() {
                         setState(State.ERROR_RECOVERY)
                         note(message.take(60))
                         speak(message)
-                        if (NickPrefs.beepDone(this@VoiceService)) Sounds.failed()
                         resume()
                     }
                 },
@@ -1076,7 +1073,6 @@ class VoiceService : Service() {
             pendingGoal = null
             setState(State.ERROR_RECOVERY)
             note("the server did not wake up")
-            if (NickPrefs.beepDone(this)) Sounds.failed()
             speak("The server is still waking up. Say that again in a moment.")
             resume()
             return
@@ -1121,7 +1117,6 @@ class VoiceService : Service() {
                 awakeUntil = System.currentTimeMillis() + NickPrefs.awakeMs(this)
                 // completion is a different sound, and only for a completed action
                 if (NickPrefs.beepDone(this)) {
-                    if (lastRunOk) Sounds.done() else Sounds.failed()
                 }
                 setState(State.WAITING_FOR_NEXT_COMMAND)
                 resume()

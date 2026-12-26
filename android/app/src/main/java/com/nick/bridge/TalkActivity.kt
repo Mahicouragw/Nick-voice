@@ -46,6 +46,7 @@ class TalkActivity : AppCompatActivity() {
     private lateinit var liveBar: LinearLayout
     private lateinit var liveToggle: Button
     private lateinit var muteButton: Button
+    private lateinit var liveTalk: Button
     private var live = false
 
     @Volatile private var wantListening = false
@@ -136,9 +137,8 @@ class TalkActivity : AppCompatActivity() {
 
         liveButton("📷 Camera") { askToLook(camera = true) }
         liveButton("🖥 Screen") { askToLook(camera = false) }
-        liveButton(if (wantListening) "🎤 Listening" else "🎤 Microphone") {
-            if (wantListening) stopListening() else startListening()
-        }
+        val talkButton = liveButton("🎤 Tap to speak") { dictate() }
+        liveTalk = talkButton
         muteButton = liveButton(if (NickPrefs.voiceMuted(this)) "🔇 Muted" else "🔊 Sound") {
             val muted = !NickPrefs.voiceMuted(this)
             NickPrefs.setVoiceMuted(this, muted)
@@ -203,7 +203,19 @@ class TalkActivity : AppCompatActivity() {
         }
         // a conversation screen that needs a tap before every sentence is not a
         // conversation. If the phone is attached and the mic is allowed, start.
-        if (!session.isNullOrBlank() && !wantListening && !busy &&
+        if (live) {
+            /**
+             * Live mode is press-to-talk, and only that.
+             *
+             * The first version opened the microphone the moment the screen appeared. A room
+             * has a television in it: it heard "open YouTube", opened YouTube, and then kept
+             * hearing things. Nothing is listened to, and nothing is opened, until the button
+             * is pressed — the rest of the time the phone is silent.
+             */
+            wantListening = false
+            mic.text = "🎤 Tap and speak"
+            status.text = "live · press 🎤 to speak · otherwise silent"
+        } else if (!session.isNullOrBlank() && !wantListening && !busy &&
             checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
             startListening()
@@ -228,11 +240,18 @@ class TalkActivity : AppCompatActivity() {
 
     /** After Nick finishes a sentence, the mic comes back without a tap. */
     private fun resumeAfterSpeaking() {
+        if (live) {
+            wantListening = false
+            runOnUiThread { liveTalk.text = "🎤 Tap to speak" }
+            return
+        }
         if (!wantListening || busy) return
         runOnUiThread { runCatching { recognizer?.cancel(); recognizer?.startListening(intent()) } }
     }
 
     override fun onDestroy() {
+        // leaving live mode behind must not leave the phone deaf
+        if (live) runCatching { VoiceService.start(this) }
         wantListening = false
         runCatching { recognizer?.destroy() }
         recognizer = null
@@ -354,6 +373,14 @@ class TalkActivity : AppCompatActivity() {
      */
     private fun resumeListening() {
         if (busy || base == null) return
+        // live = one press, one sentence, then silence again
+        if (live) {
+            wantListening = false
+            mic.text = "🎤 Tap and speak"
+            runOnUiThread { liveTalk.text = "🎤 Tap to speak" }
+            status.text = "ready · press 🎤 when you want to say something"
+            return
+        }
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             status.text = "microphone permission is off — Settings → Access → Microphone"
             return
@@ -367,6 +394,7 @@ class TalkActivity : AppCompatActivity() {
     }
 
     private fun restartIfWanted() {
+        if (live) return
         if (!wantListening || busy) return
         // the recogniser ends after every sentence; that is not a reason to stop
         runCatching { recognizer?.cancel(); recognizer?.startListening(intent()) }
@@ -381,10 +409,25 @@ class TalkActivity : AppCompatActivity() {
         liveToggle.text = if (on) "● Live mode on" else "◎ Live mode"
         liveBar.visibility = if (on) android.view.View.VISIBLE else android.view.View.GONE
         if (on) {
-            startListening()
-            toast("Live — just speak. No need to say my name.")
+            /**
+             * One microphone at a time.
+             *
+             * The always-on ears in the background service keep listening for "Nick" — which
+             * is right in a pocket and wrong in a room where live mode is on, because two
+             * listeners means a stray sentence gets executed by whichever one heard it first.
+             * While live is on, the background ears sleep; turning live off wakes them again.
+             */
+            NickPrefs.setListening(this, false)
+            runCatching { stopService(Intent(this, VoiceService::class.java)) }
+            wantListening = false
+            mic.text = "🎤 Tap and speak"
+            status.text = "live · press 🎤 to speak · otherwise silent"
+            toast("Live — press 🎤 when you want to say something")
         } else {
             stopListening()
+            NickPrefs.setListening(this, true)
+            runCatching { VoiceService.start(this) }
+            status.text = "Nick is listening for his name again"
         }
     }
 
@@ -404,6 +447,36 @@ class TalkActivity : AppCompatActivity() {
         }
         toast(if (camera) "Camera: one frame" else "Screen: one look")
         send(goal)
+    }
+
+    /**
+     * One press, one sentence.
+     *
+     * The recogniser stops itself at the end of speech, so there is nothing to hold down and
+     * nothing left open. Between presses the microphone is closed — which is what makes live
+     * mode quiet enough to sit in a room with.
+     */
+    private fun dictate() {
+        if (busy) {
+            toast("Nick is still working — press ⏹ Stop first")
+            return
+        }
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 42)
+            return
+        }
+        if (recognizer == null) recognizer = buildRecognizer()
+        // the press confirms itself with a haptic, which is felt and not heard
+        runCatching {
+            liveTalk.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+        }
+        wantListening = true
+        liveTalk.text = "… listening"
+        status.text = "listening — say it now"
+        runCatching { recognizer?.cancel(); recognizer?.startListening(intent()) }
+            .onFailure { status.text = "microphone: ${it.message}" }
     }
 
     private fun send(goal: String) {
