@@ -189,6 +189,8 @@ class TalkActivity : AppCompatActivity() {
 
         val url = NickPrefs.url(this)
         base = url?.let { AgentHttp.base(it) }
+        // knock once on the way in: a sleeping free host must not answer the first sentence late
+        background { AgentHttp.warm(AgentHttp.base(url ?: return@background)) }
         if (base == null) {
             say("Set the server first — open Nick Bridge and press Connect.")
             status.text = "no server saved"

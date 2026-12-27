@@ -1954,7 +1954,17 @@ test('the floating button is declared, and a press listens once without the wake
   const service = await readFile(`${dir}/VoiceService.kt`, 'utf8');
   assert.match(service, /ACTION_LISTEN/, 'the press has its own action');
   assert.match(service, /pressNow/, 'and it is honoured without the wake word');
-  assert.match(service, /quiet = true/, 'after the sentence the ears close again');
+
+  /**
+   * And the ears never close for good.
+   *
+   * A "quiet" flag used to silence the service after one press, which is the reported "it is
+   * listening but it does not hear my command": the microphone was open, the wake word was
+   * ignored, and nothing was ever executed again. One press is one sentence; the ordinary rule
+   * — the name first — applies immediately afterwards.
+   */
+  assert.ok(!/quiet\s*=\s*true/.test(service), 'a press must not silence the service');
+  assert.ok(!/if \(quiet\)/.test(service), 'and nothing gates listening on it');
 });
 
 /**
@@ -2038,12 +2048,17 @@ test('the wake word must come first, and is never answered with a spoken "yes?"'
   assert.match(body, /take\(3\)/, 'only the first three words are the call');
   assert.match(service, /awakeWindowOpen\(\)/, 'follow-ups need the window, not a stray name');
 
-  const prefs = await readFile('android/app/src/main/java/com/nick/bridge/NickPrefs.kt', 'utf8');
-  assert.match(
-    prefs,
-    /getBoolean\("speak_ack", false\)/,
-    'the spoken acknowledgement is off by default',
-  );
+  /**
+   * The acknowledgement belongs to the *name*, not to a request.
+   *
+   * Both reports are true at once: "no talking at the start of a request" and "it is not
+   * saying yes". So "Yes?" is spoken only in the branch where the sentence was the name and
+   * nothing else — never over the top of a real request.
+   */
+  const blank = service.slice(service.indexOf('if (command.isBlank())'), service.indexOf('if (busy) {'));
+  assert.match(blank, /speak\(acknowledgement\(\)\)/, 'the name alone is answered');
+  const pressed = service.slice(service.indexOf('if (pressed) {'), service.indexOf('if (command.isBlank())'));
+  assert.ok(!/acknowledgement\(\)/.test(pressed), 'a request is not');
 });
 
 /**
@@ -2074,4 +2089,61 @@ test('the prompt tells the model the text after "type" is literal, and the field
   assert.match(system, /exactly\s*\n?what they said after the word type/i, 'the literal text rule');
   assert.match(system, /composer/i, 'and which field it goes in');
   assert.match(system, /never into a button/i, 'and never a button');
+});
+
+/* --------------------------------------------------------------- free allowance */
+
+/**
+ * Five hours a week, five minutes a session, and the week starts again seven days after it
+ * began. The arithmetic is here so the phone, the server and the sentence a person reads can
+ * never disagree about how much time is left.
+ */
+test('the free allowance: five hours a week, five minutes a session, weekly reset', async () => {
+  const { QUOTA, freshLedger, standing, spend, quotaSentence } = await import('../shared/quota.ts');
+
+  assert.equal(QUOTA.weeklySeconds, 5 * 60 * 60);
+  assert.equal(QUOTA.sessionSeconds, 5 * 60);
+
+  const t0 = 1_700_000_000_000;
+  let ledger = freshLedger(t0);
+
+  assert.equal(standing(ledger, t0).remainingSeconds, 5 * 60 * 60);
+  assert.equal(standing(ledger, t0).sessionSeconds, 5 * 60, 'one session may run five minutes');
+  assert.equal(standing(ledger, t0).canStart, true);
+
+  // a session spends what it used, never more than one session's worth
+  ledger = spend(ledger, 4 * 60, t0 + 60_000);
+  assert.equal(standing(ledger, t0 + 60_000).remainingSeconds, 5 * 60 * 60 - 4 * 60);
+  ledger = spend(ledger, 99 * 60, t0 + 120_000);
+  assert.equal(standing(ledger, t0 + 120_000).remainingSeconds, 5 * 60 * 60 - 4 * 60 - 5 * 60, 'capped at a session');
+
+  // using it all up says so, and says when it comes back
+  const empty = { since: t0, usedSeconds: QUOTA.weeklySeconds };
+  const none = standing(empty, t0 + 60_000);
+  assert.equal(none.canStart, false);
+  assert.match(quotaSentence(none), /free time used up/i);
+  assert.match(quotaSentence(none), /comes back in 7 days|comes back in 6 days/i);
+
+  // a week later it is back to full, and a month later it is not four allowances
+  assert.equal(standing(empty, t0 + QUOTA.weekMs + 1000).canStart, true);
+  assert.equal(standing(empty, t0 + QUOTA.weekMs + 1000).remainingSeconds, QUOTA.weeklySeconds);
+  assert.equal(standing(empty, t0 + QUOTA.weekMs * 4 + 1000).remainingSeconds, QUOTA.weeklySeconds);
+
+  // the last minute of the allowance is the last minute of the session
+  const nearly = { since: t0, usedSeconds: QUOTA.weeklySeconds - 90 };
+  assert.equal(standing(nearly, t0).sessionSeconds, 90);
+  assert.match(quotaSentence(standing(nearly, t0)), /1 min|2 min/);
+});
+
+test('the server answers with the allowance and refuses a run when it is gone', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const index = await readFile('server/index.ts', 'utf8');
+
+  assert.match(index, /app\.get\('\/api\/usage'/, 'the phone can ask what is left');
+  assert.match(index, /res\.status\(402\)\.json\(\{ error: quotaSentence\(standingNow\)/, 'and a run past it is refused in words, not a code');
+  assert.match(index, /ledgers\.set\(clientOf\(req\), spend\(ledger, spoken, Date\.now\(\)\)\)/, 'the time used is recorded');
+  assert.match(index, /sessionLimitSec: Math\.max\(60, standingNow\.sessionSeconds\)/, 'a session is capped by the allowance');
+
+  const settings = await readFile('android/app/src/main/java/com/nick/bridge/SettingsActivity.kt', 'utf8');
+  assert.match(settings, /AgentHttp\.usage\(/, 'Settings shows the free time');
 });

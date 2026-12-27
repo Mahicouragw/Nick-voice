@@ -101,6 +101,49 @@ object AgentHttp {
         }
     }
 
+    /**
+     * Wake a sleeping host before it is needed.
+     *
+     * A free host spins down when nobody knocks; the first request after that takes forty or
+     * fifty seconds, and to the person holding the phone Nick is simply broken. One cheap GET
+     * when the app opens, and one when the name is heard, means the knock has usually landed
+     * before the sentence does. Fire and forget: a warm-up that fails is not an error.
+     */
+    fun warm(base: String) {
+        val client = OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .build()
+        runCatching {
+            client.newCall(Request.Builder().url("$base/api/health").build()).enqueue(
+                object : okhttp3.Callback {
+                    override fun onFailure(call: okhttp3.Call, e: java.io.IOException) = Unit
+                    override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                        response.close()
+                    }
+                },
+            )
+        }
+    }
+
+    /**
+     * The free allowance, in words the Settings screen can print.
+     *
+     * "5 h 12 min left this week" or "used up — it comes back on Monday": the sentence is
+     * built on the server so the phone, the console and the limit itself cannot disagree.
+     */
+    fun usage(base: String): String = try {
+        http.newCall(Request.Builder().url("$base/api/usage").build()).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful || body.isBlank()) "could not read the free time" else {
+                val json = JSONObject(body)
+                json.optString("sentence").ifBlank { "could not read the free time" }
+            }
+        }
+    } catch (e: Exception) {
+        "could not read the free time (${e.javaClass.simpleName})"
+    }
+
     /** Answer a confirmation pause. Blocking; call off the main thread. */
     fun approve(base: String, session: String?, id: String, approve: Boolean): Result<Unit> = runCatching {
         val request = Request.Builder()
