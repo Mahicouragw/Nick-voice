@@ -45,6 +45,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private lateinit var aiLine: TextView
+    private lateinit var usageLine: TextView
     private lateinit var versionLine: TextView
     private lateinit var noteLine: TextView
     private lateinit var progress: ProgressBar
@@ -149,6 +150,25 @@ class SettingsActivity : AppCompatActivity() {
         /* ---------------------------------------------------------------- brain */
 
         root.addView(sectionTitle("The AI"))
+        /**
+         * The free time, where the person can see it.
+         *
+         * Five hours a week and five minutes per session, resetting a week after the week
+         * began. Shown as a sentence, refreshed when Settings opens, and refreshed after every
+         * answer in the talk screen — a limit nobody can see is a limit that feels arbitrary.
+         */
+        usageLine = paragraph("Free time: checking…")
+        root.addView(usageLine)
+        val usageBase = NickPrefs.url(this)?.let { AgentHttp.base(it) }
+        if (usageBase != null) {
+            background {
+                val line = AgentHttp.usage(usageBase)
+                runOnUiThread { if (alive) usageLine.text = line }
+            }
+        } else {
+            usageLine.text = "Free time: connect the server first"
+        }
+
         aiLine = paragraph("Checking…")
         root.addView(aiLine)
         root.addView(button("Check the AI") { checkAi() })

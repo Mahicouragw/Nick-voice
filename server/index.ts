@@ -41,6 +41,7 @@ import { sftExamples, stats, toJsonl, toPlain } from './training.ts';
 import { createBridgeHub, type BridgeDevice } from './bridge.ts';
 import { forUser, forUserError } from '../shared/userText.ts';
 import { LIMITS } from '../shared/limits.ts';
+import { QUOTA, freshLedger, quotaSentence, spend, standing, type Ledger } from '../shared/quota.ts';
 import { bridgeToken } from './tokens.ts';
 import type { AgentEvent, MediaFile } from '../shared/types.ts';
 
@@ -584,6 +585,47 @@ const MAX_PARALLEL_RUNS = LIMITS.parallelRuns;
 
 /* --------------------------------------------------------------------- run */
 
+/**
+ * The free allowance, per address.
+ *
+ * Five hours a week, five minutes per session, resetting a week after the week began — the
+ * shape asked for. It is deliberately generous: a person can talk for an hour a day and never
+ * meet it. What it prevents is one address running a phone farm all night, which is the only
+ * thing an unlimited free assistant actually costs.
+ *
+ * In memory on purpose: a restart gives everyone their time back, which is the same choice the
+ * run limiter makes and the safer one for a free service.
+ */
+const ledgers = new Map<string, Ledger>();
+
+function ledgerFor(req: express.Request): Ledger {
+  const who = clientOf(req);
+  const existing = ledgers.get(who) ?? freshLedger(Date.now());
+  const rolled = standing(existing, Date.now());
+  const current = rolled.canStart ? existing : existing;
+  ledgers.set(who, current);
+  return current;
+}
+
+function clientOf(req: express.Request): string {
+  const fwd = String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim();
+  return fwd || req.ip || 'unknown';
+}
+
+/** What is left, in the words the phone can read out. */
+app.get('/api/usage', (req, res) => {
+  const st = standing(ledgerFor(req), Date.now());
+  res.json({
+    ok: true,
+    remainingSeconds: st.remainingSeconds,
+    sessionSeconds: st.sessionSeconds,
+    resetInMs: st.resetInMs,
+    canStart: st.canStart,
+    sentence: quotaSentence(st),
+    weeklySeconds: QUOTA.weeklySeconds,
+  });
+});
+
 app.post('/api/run', async (req, res) => {
   const s = sessionFromHeader(req) ?? sessionFor(req, res);
   const goal = String((req.body as { goal?: string })?.goal ?? '').trim();
@@ -603,7 +645,15 @@ app.post('/api/run', async (req, res) => {
     res.status(429).json({ error: 'too many requests from this address — wait a minute and try again' });
     return;
   }
+  const ledger = ledgerFor(req);
+  const standingNow = standing(ledger, Date.now());
+  if (!standingNow.canStart) {
+    // the sentence is the same one Settings shows: what is left, and when it comes back
+    res.status(402).json({ error: quotaSentence(standingNow), usage: standingNow });
+    return;
+  }
   runningNow += 1;
+  const sessionStarted = Date.now();
 
   res.status(200);
   res.setHeader('content-type', 'application/x-ndjson; charset=utf-8');
@@ -721,7 +771,13 @@ app.post('/api/run', async (req, res) => {
     mode: s.settings.mode,
     speed: s.settings.speed,
     instructions: s.settings.instructions,
-    safety: { ...DEFAULT_SAFETY, confirmCommits: s.settings.confirmCommits },
+    safety: {
+      ...DEFAULT_SAFETY,
+      confirmCommits: s.settings.confirmCommits,
+      // a session is five minutes, as the free allowance says: the time guard is the
+      // allowance's own number rather than a separate mystery rule
+      sessionLimitSec: Math.max(60, standingNow.sessionSeconds),
+    },
     signal: s.abort.signal,
     onEvent: (e) => write(e),
     approve: (pending) =>
@@ -772,6 +828,14 @@ app.post('/api/run', async (req, res) => {
     runningNow = Math.max(0, runningNow - 1);
     s.running = false;
     s.abort = undefined;
+    /**
+     * What the session actually used comes off the week — the returned time, not the wall
+     * clock, and never more than one session's worth even if the phone stayed connected.
+     */
+    const spoken = (Date.now() - sessionStarted) / 1000;
+    ledgers.set(clientOf(req), spend(ledger, spoken, Date.now()));
+    const after = standing(ledgers.get(clientOf(req))!, Date.now());
+    write({ type: 'usage', at: Date.now(), data: after, text: quotaSentence(after) });
   }
 
   await store

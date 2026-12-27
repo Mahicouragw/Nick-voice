@@ -304,12 +304,13 @@ class VoiceService : Service() {
     /**
      * Press mode.
      *
-     * Between presses the microphone is closed — a live assistant that listens to a room is
-     * a live assistant that opens YouTube because the television said so. A press sets
-     * [pressNow] for exactly one sentence and [quiet] for everything after it.
+     * A press sets [pressNow] for exactly one sentence, so that one sentence needs no wake
+     * word. There is deliberately no "quiet" flag to go with it: an earlier version stopped
+     * listening after a press and never started again, which is the reported "it is listening
+     * but it does not hear my command". One name still buys the conversation window; after
+     * that the name is needed again.
      */
     @Volatile private var pressNow = false
-    @Volatile private var quiet = false
 
     /** set when the agent is waiting for a spoken yes/no */
     private var pendingConfirmId: String? = null
@@ -653,13 +654,7 @@ class VoiceService : Service() {
     }
 
     private fun resume() {
-        main.postDelayed({
-            if (quiet) {
-                note("quiet · press the button to talk")
-                return@postDelayed
-            }
-            if (keepListening && !busy && !speaking) listen()
-        }, 250 + backoff)
+        main.postDelayed({ if (keepListening && !busy && !speaking) listen() }, 250 + backoff)
     }
 
     /**
@@ -722,7 +717,6 @@ class VoiceService : Service() {
      */
     private fun beginPress() {
         pressNow = true
-        quiet = false
         awakeUntil = System.currentTimeMillis() + NickPrefs.awakeMs(this)
         setState(State.COMMAND_LISTENING)
         note("listening — say it now")
@@ -731,10 +725,6 @@ class VoiceService : Service() {
 
     private fun rebuild() {
         if (!keepListening) return
-        if (quiet) {
-            note("quiet · press the button to talk")
-            return
-        }
         discarding()
         listen()
     }
@@ -1029,14 +1019,14 @@ class VoiceService : Service() {
             return
         }
         if (pressed) {
-            // one press, one sentence: whatever happens next, the ears close afterwards
+            // one press, one sentence — and then the ordinary rule applies again
             pressNow = false
-            quiet = true
         }
         if (saidWake) {
             awakeUntil = System.currentTimeMillis() + NickPrefs.awakeMs(this)
-            // heard, not answered: a pip says "go on" without talking over you
             setState(State.WAKE_WORD_DETECTED)
+            // the name is the earliest warning the server gets that a sentence is coming
+            NickPrefs.url(this)?.let { u -> background { AgentHttp.warm(AgentHttp.base(u)) } }
         }
         if (command.isBlank()) {
             // Just the name — this is a question, and it gets an answer. A full command is
