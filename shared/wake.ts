@@ -17,8 +17,8 @@
  *
  * So this file is the one place that decides, and it decides strictly:
  *
- *  - the utterance must **begin** with the name itself — "Nick", never "Hey Nick", "OK Nick" or
- *    "Nik";
+ *  - the utterance must **begin** with the phrase itself — "Nivaro", never "Hey Nivaro" or
+ *    "OK Nivaro";
  *  - a bare "yes", "okay", "hello", "thanks" is never a wake word and never a command;
  *  - inside the window, a sentence must still *look like something said to a device* — a verb,
  *    a question, or at least three words — before it is allowed to become an instruction;
@@ -29,17 +29,25 @@
  * must not act on the room.
  */
 
-/** The name, and only the name. */
-export const WAKE = 'nick';
+/** The wake phrase, and only the wake phrase. */
+export const WAKE = 'nivaro';
 
 /**
- * The same name written in the scripts Nick speaks.
+ * No variants. None.
  *
- * This is not a variant spelling of the wake phrase — it is the same word in Telugu, Hindi,
- * Tamil, Kannada, Malayalam and Bengali, which is what a person saying "Nick" into a recogniser
- * set to their language actually gets.
+ * The previous phrase was "Nick", and because recognisers mishear a common name it accumulated
+ * thirty spellings — *nik, nike, nicky, sainik* — plus an optional "hey"/"ok" in front. Each one
+ * was another word the assistant agreed to answer to, and together they are why it woke at a
+ * television. The phrase is now a word that exists only as a wake word ("Nivaro", pronounced
+ * *nee-vaa-ro*), so the number of accepted spellings is exactly one:
+ *
+ *     "nivaro"
+ *
+ * "Hey Nivaro", "OK Nivaro", "Nivaro ji" and every near-miss are *not* the phrase. If the engine
+ * cannot hear the word reliably, that is a fact to fix in the engine (see docs/WAKE.md) — never
+ * by quietly accepting other words here.
  */
-const WAKE_SCRIPTS = ['నిక్', 'నిక్కు', 'निक', 'निक्की', 'நிக்', 'ನಿಕ್', 'നിക്', 'നിക്ക്', 'নিক'];
+export const WAKE_SCRIPTS: readonly string[] = [];
 
 /** Words that are agreement, greeting or noise — never a command on their own. */
 const FILLER = new Set([
@@ -91,6 +99,21 @@ export function words(text: string): string[] {
 export function isWakeToken(token: string): boolean {
   const t = token.toLowerCase().trim();
   return t === WAKE || WAKE_SCRIPTS.includes(t);
+}
+
+/**
+ * Out of the engine's own hypotheses, which one begins with the phrase?
+ *
+ * A dictation recogniser returns several candidates for the same sound; checking each one for an
+ * **exact** first token is not a fuzzy match — it is giving the engine's alternative readings a
+ * fair hearing while keeping the phrase itself single and exact. Used by the wake loop.
+ */
+export function wakeCandidate(candidates: readonly string[]): string | null {
+  for (const candidate of candidates ?? []) {
+    const { wake, rest } = wakeAtFront(String(candidate ?? ''));
+    if (wake) return rest ? `${WAKE} ${rest}`.trim() : WAKE;
+  }
+  return null;
 }
 
 /** Does this sentence *begin* with the name? "Hey Nick" does not. */

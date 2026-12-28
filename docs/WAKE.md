@@ -313,3 +313,146 @@ wake: detections N · rejected N · frames N (Ns audio) · last frame Ns ago · 
 
 `frames` is audio batches, so `frames × 0.2` is how much audio the engine processed — the honest
 cost figure for the loop.
+
+---
+
+# 0.3.41: the phrase is "Nivaro", and the command that was never captured
+
+## 1. The command capture failure — the actual pipeline trace
+
+The report: *"it repeatedly announces Listening, I say the wake phrase, it answers, I say the
+command, it ignores me."* The phrase was fine. The microphone was fine. **Nothing was ever asked
+to capture the command.** Here is the old path, step by step, from the code as it shipped in
+0.3.40:
+
+| # | what happened | where |
+|---|---|---|
+| 1 | the spotter hears the phrase → `onWakeWord()` | `VoiceService.kt` |
+| 2 | window opens, `acknowledgeNow()` → `speak("Yes, listening.")` → `speaking = true` | `acknowledgeNow()` |
+| 3 | `main.postDelayed({ listen() }, 200)` — the command recogniser is asked for | `onWakeWord()` |
+| 4 | `listen()` → `useLocalEars()` is **false** (`speaking` is true) → `listenCloud()` | `listen()` |
+| 5 | `listenCloud()` schedules the start in 80 ms, guarded by `if (!keepListening \|\| busy \|\| speaking) return` | `listenCloud()` |
+| 6 | the acknowledgement is still speaking → **the guarded block returns, and nothing is ever started** | ← **the command is lost here** |
+| 7 | the acknowledgement finishes → `onDone` → `if (!ackPending) resume()`; `ackPending` had already been cleared in step 4, so `resume()` runs | `UtteranceProgressListener` |
+| 8 | `resume()` → `listen()` → now `speaking` is false → `useLocalEars()` true → `armLocal()` → **the phrase engine is armed again** | `resume()` |
+| 9 | the person says "open YouTube" → the phrase spotter hears it, it is not the phrase, `Wake.rejected(...)`, back to waiting | `WakeEars` |
+
+So the sentence was never given to a recogniser: step 6 dropped the request and step 8 put the
+*wake* engine back. Nothing in the app recorded either event, which is why it looked like the
+command was "ignored".
+
+### The fix: one pipeline, with a handover that cannot be dropped
+
+```
+IDLE_WAKE_LISTENING
+  → EXACT_WAKE_DETECTED     exact phrase, one spelling, from either engine
+  → ACKNOWLEDGMENT          "అవును, వింటున్నాను." — once per wake
+  → COMMAND_CAPTURE_START   started by the acknowledgement's own onDone (or its 4 s deadline)
+  → COMMAND_AUDIO_RECEIVED   onReadyForSpeech / onBeginningOfSpeech
+  → SPEECH_RECOGNITION      partial or final transcript
+  → COMMAND_INTERPRETATION  WakeWord.judge: command, answer, or a retry
+  → ACTION_EXECUTION        the server's action events
+  → RESULT_CONFIRMATION     the spoken outcome
+  → IDLE_WAKE_LISTENING
+```
+
+* `onDone` of the acknowledgement now calls `onAckDone("spoken")` → `startCommandCapture()`. The
+  handover is an event, not a timer that can be refused.
+* If the speech engine never reports completion (no voice data, muted, wedged), a 4-second
+  deadline starts the capture anyway.
+* `listenCloud()` is deleted. There is one router (`listen()`), one mode (`Mode.WAKE` /
+  `Mode.COMMAND`), and every callback is routed by it.
+* A capture has a **12-second timeout**, **three attempts**, "మళ్ళీ చెప్పండి." between them, and
+  then a sentence that ends the conversation.
+* One transcript per conversation: the `delivered` flag, plus `if (!keepListening || recognizer
+  == null) return` on every callback, so a stale or duplicate result cannot execute twice.
+* Duplicate wake: 2.5 s `lastAckAt` guard. One phrase, one acknowledgement, one command.
+* After the result is spoken the phrase engine comes back — a follow-up needs the phrase, which
+  is also why a television in the same room cannot chain commands.
+
+## 2. The phrase: "Nivaro", and whether the offline engine can hear it
+
+The phrase is **"Nivaro"** (pronounced *nee-vaa-ro*), one spelling, no aliases, no native-script
+variants, and "Hey Nivaro"/"OK Nivaro" are refusals on purpose.
+
+**Can the bundled offline engine hear it? No.** This is a property of the engine, not a setting:
+
+* The spotter is Vosk with a **grammar-constrained** decoder. A grammar in Kaldi/Vosk is a
+  restriction *over the model's own lexicon*: every word in the grammar is looked up in
+  `words.txt`, and a word that is not there is dropped with a warning. If every word is dropped,
+  the recogniser accepts nothing at all.
+* The bundled model (`vosk-model-small-en-in-0.4`) is a 36 MB dictation model trained on ordinary
+  English/Indian-English text. "Nivaro" is a coined word; it is not in that vocabulary, and it
+  cannot be added without rebuilding the model's lexicon and HCLG with Kaldi — which needs the
+  training pipeline, not a grammar string.
+* Therefore the previous grammar trick (`"nick"`, `"nike"`, `"nik"`, `"hey nick"` …) worked only
+  because those *were* in the lexicon. It was also the source of the false wakes: every entry in
+  a grammar is a word the decoder is allowed to hear in the room.
+
+### What the build does about it — measured, not assumed
+
+The workflow now asks the model, per build:
+
+```
+awk '{print tolower($1)}' graph/words.txt | grep -qx nivaro   →  yes / no
+printf 'nivaro=%s\n' "$FOUND" > android/app/src/main/assets/wake-lexicon.txt
+```
+
+`WakeEngine` reads that file. `nivaro=yes` → the on-device spotter is used. `nivaro=no` (or a
+missing file, which is treated as **no**) → the phone's own speech service waits for the phrase,
+and Diagnostics prints why:
+
+```
+phrase engine: phone speech service (the offline model's lexicon has no "nivaro")
+```
+
+The app never describes itself as listening for a word the engine cannot pronounce.
+
+### The suitable offline solutions, honestly evaluated
+
+| option | free / licence | hears "Nivaro"? | cost to adopt | verdict |
+|---|---|---|---|---|
+| **sherpa-onnx KWS** | Apache-2.0, no key | **yes** — keywords are BPE token sequences, so any word works (`▁N I V A R O`) | ~7 MB model + native lib + a BPE keyword file generated at build time | the right engine; needs one dedicated change, verified on a device |
+| openWakeWord | code Apache-2.0; pretrained weights CC-BY-NC-SA | no — one trained model per phrase | a training run on thousands of recordings of the word | wrong tool for a coined phrase |
+| Porcupine | **paid** for custom keywords | yes (`.ppn`) | an AccessKey + the Picovoice console | excluded: no paid services, no keys without asking |
+| Vosk grammar mode | Apache-2.0 | **no** (out of vocabulary) | rebuilding the model's lexicon with Kaldi | cannot be done here |
+| phone speech service | the platform's own engine | **yes** — open vocabulary, `EXTRA_PREFER_OFFLINE` | none | what this build uses for the phrase, with its cost (a session every few seconds) stated |
+
+The wake loop over the phone's recogniser is deliberately cheap: short sessions, five candidate
+readings, `EXTRA_PREFER_OFFLINE`, no partial results, and **no state churn** — restarts do not
+re-announce "Listening" (the state is set once on entry, and `note()` ignores an unchanged
+sentence).
+
+## 3. Diagnostics: every stage, with timestamps
+
+`Wake.Stage` stamps each step with the milliseconds since the phrase was heard, and every failure
+is a stage of its own:
+
+```
++0ms     exact wake detected — phone recogniser
++18ms    acknowledgment started — అవును, వింటున్నాను.
++1,340ms acknowledgment finished — spoken
++1,341ms command capture started — spoken
++1,690ms first command audio — ready
++2,910ms command capture finished — open youtube
++2,911ms command recognised — open youtube
++2,913ms command interpreted — a request inside the conversation window
++3,120ms action started — launching YouTube
++4,900ms action finished — the server finished
++5,050ms result confirmed — done
+```
+
+Printed by Settings → Diagnostics (`Wake.timeline()`, `Wake.summary()`,
+`WakeEngine.describe()`), on the Live bar, in the notification sub-text, and by
+`adb logcat -s NickWake`.
+
+## 4. The versionCode downgrade
+
+`0.3.39` was published as tag `b103` while the APK carried `versionCode 58`, because the code came
+from a hand-typed workflow input while the tag used the run number. Android refuses to install a
+build whose `versionCode` is lower than the installed one — "App not installed".
+
+The code is now **derived**: `versionCode = 200 + run_number`, raised to the previous release's
+build number + 1 if that is larger, and the build **fails** if the result would go backwards.
+`version.json` publishes the same number, so the in-app updater compares like for like.
+`0.3.41` shipped as **code 309** (previous: 103/106 tags, codes 58/59).

@@ -852,21 +852,26 @@ class TalkActivity : AppCompatActivity() {
             if (!alive) return
             if (live) {
                 val why = when (VoiceService.state) {
-                    VoiceService.State.WAKE_WORD_DETECTED -> "heard \"Nick\""
-                    VoiceService.State.ACTIVATION_RESPONSE -> "answering"
-                    VoiceService.State.COMMAND_LISTENING -> "listening to your command"
-                    VoiceService.State.COMMAND_PROCESSING -> "thinking"
-                    VoiceService.State.ACTION_EXECUTING -> "doing it"
-                    VoiceService.State.SPEAKING_RESPONSE -> "speaking"
-                    VoiceService.State.WAITING_FOR_NEXT_COMMAND -> "ready for the next sentence"
-                    VoiceService.State.MICROPHONE_OFF -> "microphone off"
-                    VoiceService.State.ERROR_RECOVERY -> "recovering"
-                    VoiceService.State.STOPPED -> "stopped"
-                    VoiceService.State.IDLE_LISTENING ->
-                        if (Wake.alive()) "waiting for \"Nick\"" else "starting the microphone"
+                    VoiceService.State.IDLE_WAKE_LISTENING ->
+                        if (Wake.alive()) "waiting for \"Nivaro\"" else "starting the microphone"
                     VoiceService.State.STARTING -> "starting the microphone"
+                    VoiceService.State.EXACT_WAKE_DETECTED -> "heard \"Nivaro\""
+                    VoiceService.State.ACKNOWLEDGMENT -> "answering"
+                    VoiceService.State.COMMAND_CAPTURE_START -> "listening for your command"
+                    VoiceService.State.COMMAND_AUDIO_RECEIVED -> "hearing you"
+                    VoiceService.State.SPEECH_RECOGNITION -> "heard you"
+                    VoiceService.State.COMMAND_INTERPRETATION -> "thinking"
+                    VoiceService.State.ACTION_EXECUTION -> "doing it"
+                    VoiceService.State.RESULT_CONFIRMATION -> "done"
+                    VoiceService.State.RECOVERING -> "recovering"
+                    VoiceService.State.MICROPHONE_OFF -> "microphone off"
+                    VoiceService.State.STOPPED -> "stopped"
                 }
-                status.text = "live · $why · ${Wake.summary()}"
+                /**
+                 * The report, not a mood: the state, the numbers, and the timeline of the last
+                 * conversation. "Where did my command go" is answerable from this line.
+                 */
+                status.text = "live · $why · ${Wake.summary()}\n${Wake.timeline()}\n${WakeEngine.describe(this@TalkActivity)}"
                 paintMic()
                 paintMute()
             }
