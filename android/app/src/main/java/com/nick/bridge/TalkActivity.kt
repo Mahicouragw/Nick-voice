@@ -871,7 +871,7 @@ class TalkActivity : AppCompatActivity() {
                  * The report, not a mood: the state, the numbers, and the timeline of the last
                  * conversation. "Where did my command go" is answerable from this line.
                  */
-                status.text = "live · $why · ${Wake.summary()}\n${Wake.timeline()}\n${WakeEngine.describe(this)}"
+                status.text = "live · $why · ${Wake.summary()}\n${Wake.timeline()}\n${WakeEngine.describe(this@TalkActivity)}"
                 paintMic()
                 paintMute()
             }
