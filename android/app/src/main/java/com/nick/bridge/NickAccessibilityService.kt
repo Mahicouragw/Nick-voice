@@ -475,28 +475,41 @@ class NickAccessibilityService : AccessibilityService() {
         return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
-    private fun openApp(pkg: String): Pair<Boolean, String> {
-        val intent = packageManager.getLaunchIntentForPackage(pkg)
-        if (intent == null) {
-            // "com.spotify.music is not installed" is true and useless. The Play
-            // Store page is one tap from here, and the model learns what to do.
-            val store = android.content.Intent(
-                android.content.Intent.ACTION_VIEW,
-                android.net.Uri.parse("market://details?id=$pkg"),
-            )
-            store.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            return try {
-                startActivity(store)
-                false to "${labelOf(pkg)} is not installed — its Play Store page is open"
-            } catch (e: Exception) {
-                false to "$pkg is not installed"
+    /**
+     * Open an app by package *or by the name a person said*.
+     *
+     * A plan can arrive with either: the app map knows some packages, and the model usually
+     * repeats the name it heard. The old version handed anything that was not an installed
+     * package to the Play Store, so "open Swiggy" — installed, labelled "Swiggy" — could end
+     * on a store page. And when two apps matched a name, the first was opened, silently.
+     *
+     * Now: the package if it is one, then the installed launcher list, and a question when the
+     * name fits more than one app. Nothing is opened on a guess.
+     */
+    private fun openApp(spoken: String): Pair<Boolean, String> {
+        val name = spoken.trim()
+        if (name.isEmpty()) return false to "no app name was given"
+        packageManager.getLaunchIntentForPackage(name)?.let { direct ->
+            direct.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            return runCatching { startActivity(direct); true to "opened ${labelOf(name)}" }
+                .getOrElse { false to "${labelOf(name)} did not open" }
+        }
+        return when (val found = Apps.resolve(this, name)) {
+            is Apps.Found.One -> Apps.launch(this, found.app)
+            // the honest answer: two apps, one question, no wrong app
+            is Apps.Found.Many -> false to Apps.whichOne(name, found.apps)
+            Apps.Found.None -> {
+                // "X is not installed" is true and useless on its own. The store search is
+                // one tap from here, and the model learns that it did not open.
+                val store = android.content.Intent(
+                    android.content.Intent.ACTION_VIEW,
+                    android.net.Uri.parse("market://search?q=${android.net.Uri.encode(name)}"),
+                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                val shown = runCatching { startActivity(store) }.isSuccess
+                false to if (shown) "$name is not installed — I opened the store search"
+                else "$name is not installed"
             }
         }
-        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-        startActivity(intent)
-        // "opened com.instagram.android" is what the completion sentence repeats, and a
-        // package name read aloud sounds like a crash. Say the name a person knows.
-        return true to "opened ${labelOf(pkg)}"
     }
 
     /** The name under the icon, never the identifier. */

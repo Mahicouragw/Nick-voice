@@ -243,6 +243,22 @@ object NickPrefs {
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("speak_ack", on).apply()
     }
 
+    /**
+     * The microphone switched off from the Live controls.
+     *
+     * Distinct from [voiceMuted] on purpose, and the difference is the whole point of the two
+     * buttons: muting Nick's voice must leave the ears open (or the person cannot talk to a
+     * silent assistant at all), and muting the microphone must leave the voice working, so
+     * Nick can still answer what he was already asked. A single "mute" that stopped both
+     * would make either button a lie.
+     */
+    fun micMuted(ctx: Context): Boolean =
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("mic_muted", false)
+
+    fun setMicMuted(ctx: Context, on: Boolean) {
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("mic_muted", on).apply()
+    }
+
     /** 70..130 % — how fast Nick talks. 95 is a person, not a radio. */
     fun speechRate(ctx: Context): Int =
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getInt("speech_rate", 95).coerceIn(70, 130)

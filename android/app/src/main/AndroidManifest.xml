@@ -39,6 +39,7 @@
         android:label="Nick Bridge"
         android:allowBackup="false"
         android:supportsRtl="true"
+        android:enableOnBackInvokedCallback="true"
         android:theme="@style/Theme.AppCompat.DayNight.NoActionBar">
 
         <activity

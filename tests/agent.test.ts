@@ -144,7 +144,7 @@ test('offline planner: unknown goals get one short line, not the catalogue', asy
   const result = await runner.run('reconcile my quarterly tax filing');
   assert.equal(result.steps, 0);
   const said = events.filter((e) => e.type === 'assistant').map((e) => e.text).join(' ');
-  assert.match(said, /didn't catch that|not sure/i, 'it says so plainly');
+  assert.match(said, /did not catch|didn't catch|not sure/i, 'it says so plainly');
   assert.ok(!/open Instagram/.test(said), 'and it does not read the catalogue out loud');
   assert.ok(said.length < 140, `the apology was ${said.length} characters`);
 
@@ -1865,7 +1865,14 @@ test('a Telugu request that is answered in English is asked for again in Telugu'
   assert.ok(seen[1].includes('WRONG LANGUAGE'), 'and said exactly what was wrong');
   assert.match(plan.say, /[\u0C00-\u0C7F]/, 'the answer is Telugu');
   assert.equal(plan.steps?.length, 1, 'with the same step');
-  assert.equal(scriptOf('open chey'), 'en', 'script detection is about the script, not the words');
+  /**
+   * Romanised Telugu is Telugu.
+   *
+   * The old rule read only the script, so "open chey" was English and got an English answer —
+   * the reported bug, with the words right there in the sentence. The verb decides now.
+   */
+  assert.equal(scriptOf('open chey'), 'te', 'a Telugu verb makes the sentence Telugu');
+  assert.equal(scriptOf('open youtube'), 'en', 'and English is still English');
 });
 
 test('playing, pausing and skipping are transport calls, not a new search', () => {
@@ -2146,4 +2153,175 @@ test('the server answers with the allowance and refuses a run when it is gone', 
 
   const settings = await readFile('android/app/src/main/java/com/nick/bridge/SettingsActivity.kt', 'utf8');
   assert.match(settings, /AgentHttp\.usage\(/, 'Settings shows the free time');
+});
+
+/* ================================================================ the upgrade */
+
+/**
+ * Telugu in, Telugu out — decided by the sentence, never by the phone's menus.
+ *
+ * The change that matters is the last assertion in each block: the *system language is not an
+ * input*. Every previous version read it, so a tablet left in English answered Telugu in
+ * English and nothing in the log looked wrong.
+ */
+test('the language of the answer comes from the sentence, for every script', async () => {
+  const { detectLanguage, replyLanguage, speechLanguage, languageRequest, hasNativeScript } =
+    await import('../shared/lang.ts');
+
+  assert.equal(detectLanguage('ఓ నిక్, ఎలా ఉన్నావు?'), 'te');
+  assert.equal(detectLanguage('निक, कैसे हो?'), 'hi');
+  assert.equal(detectLanguage('நிக், எப்படி இருக்கிறீர்கள்'), 'ta');
+  assert.equal(detectLanguage('ನಿಕ್, ಹೇಗಿದ್ದೀರಿ'), 'kn');
+  assert.equal(detectLanguage('నిక్, youtube open చేయి'), 'te', 'a Telugu sentence with an English brand is Telugu');
+  assert.equal(detectLanguage('Hey Nick, how are you?'), 'en');
+
+  // Romanised Telugu and Hindi: the verb is the evidence
+  assert.equal(detectLanguage('youtube open chey'), 'te');
+  assert.equal(detectLanguage('volume penchu'), 'te');
+  assert.equal(detectLanguage('youtube kholo'), 'hi');
+  assert.equal(detectLanguage('open youtube'), 'en', 'an English command stays English');
+
+  // the conversation keeps its language, and a plain English sentence inside it is a follow-up
+  assert.equal(replyLanguage('open youtube', 'te'), 'te');
+  assert.equal(replyLanguage('ఎలా ఉన్నావు?', null), 'te');
+  assert.equal(replyLanguage('how are you', null), 'en');
+
+  // the voice follows the letters of the answer, because an engine can only read what it gets
+  assert.equal(speechLanguage('నేను బాగున్నాను.'), 'te');
+  assert.equal(speechLanguage('I am well.'), 'en');
+  assert.equal(speechLanguage('Okay.'), 'en', 'an engine pronounces the letters it is given');
+  assert.equal(speechLanguage('sare chestanu'), 'te', 'and knows a Romanised Telugu sentence when it sees one');
+  assert.equal(hasNativeScript('open youtube'), false);
+
+  // asking to switch languages is how the language changes
+  assert.equal(languageRequest('speak in English'), 'en');
+  assert.equal(languageRequest('ఇప్పుడు తెలుగులో మాట్లాడు'), 'te');
+  assert.equal(languageRequest('now speak Hindi'), 'hi');
+});
+
+test('a conversation is answered, never sent to Google Search', async () => {
+  const { OfflinePlanner } = await import('../shared/agent/planner.ts');
+  const { smallTalk, isLookup } = await import('../shared/agent/chat.ts');
+  const planner = new OfflinePlanner();
+  const base = { screen: { title: 'Home', nodes: [] } as never, media: [], memory: [], history: [] };
+
+  for (const goal of ['ఓ నిక్, ఎలా ఉన్నావు?', 'Hey Nick, how are you?', 'hello Nick', 'नमस्ते', 'thank you', 'who are you?']) {
+    const plan = await planner.plan({ ...base, goal } as never);
+    assert.equal(plan.steps.length, 0, `${goal} must not touch the device`);
+    assert.ok(plan.say.length > 0, `${goal} gets an answer`);
+    assert.ok(!/google|chrome|search/i.test(plan.steps.map((s) => JSON.stringify(s)).join(' ')), `${goal} must not open a browser`);
+  }
+
+  // and in the language it was asked in
+  assert.match(smallTalk('ఎలా ఉన్నావు?') ?? '', /[\u0C00-\u0C7F]/, 'Telugu gets Telugu');
+  assert.match(smallTalk('how are you?') ?? '', /well|ready/i, 'English gets English');
+  assert.match(smallTalk('नमस्ते') ?? '', /[\u0900-\u097F]/, 'Hindi gets Hindi');
+
+  // "how are you" is a conversation; "how much is a kilo of rice" is a question
+  assert.equal(isLookup('how are you?'), false);
+  assert.equal(isLookup('search for the price of a train ticket'), true);
+  assert.equal(isLookup('what is the capital of France?'), true);
+
+  /**
+   * A lookup is the *last* resort: when a model exists it answers first, and the search page
+   * only happens if the model cannot. That is what stops a rate-limited server from turning
+   * every question into a browser tab.
+   */
+  const { HybridPlanner } = await import('../shared/agent/planner.ts');
+  const quick = await planner.plan({ ...base, goal: 'what is the capital of France?' } as never);
+  assert.equal(quick.fallbackOnly, true, 'the browser plan is marked as a fallback');
+
+  const model = {
+    name: 'fake model',
+    canRepair: false,
+    plan: async () => ({ say: 'Paris.', steps: [], source: 'llm' as const }),
+    repair: async () => null,
+  };
+  const hybrid = new HybridPlanner(planner, model as never);
+  const answered = await hybrid.plan({ ...base, goal: 'what is the capital of France?' } as never);
+  assert.equal(answered.say, 'Paris.', 'the model answered instead of the browser');
+  assert.equal(hybrid.lastSource, 'model');
+
+  // with no model at all the browser is still better than silence, and it is still marked
+  const offline = new HybridPlanner(planner);
+  const browsed = await offline.plan({ ...base, goal: 'what is the capital of France?' } as never);
+  assert.ok(browsed.steps.length > 0, 'offline, a question still gets looked up');
+});
+
+test('an app name is matched, never guessed; two matches are a question', async () => {
+  const { resolveSpoken, whichOne, soundKey, plain } = await import('../shared/appmatch.ts');
+
+  const apps = [
+    { package: 'com.whatsapp', label: 'WhatsApp' },
+    { package: 'com.android.chrome', label: 'Chrome' },
+    { package: 'com.google.android.apps.maps', label: 'Maps' },
+    // two editions, one name under the icon: the case that must never be guessed
+    { package: 'com.navneet.notes', label: 'Navneet' },
+    { package: 'com.navneet.voice', label: 'Navneet' },
+    { package: 'com.navneet.talk', label: 'Navneet Voice' },
+  ];
+
+  const one = resolveSpoken('open whatsapp', apps);
+  assert.equal(one.kind, 'one');
+  assert.equal(one.kind === 'one' && one.app.label, 'WhatsApp');
+
+  // the near-miss that a recogniser actually returns
+  const fuzzy = resolveSpoken('watsap', apps);
+  assert.equal(fuzzy.kind, 'one');
+  assert.equal(fuzzy.kind === 'one' && fuzzy.app.label, 'WhatsApp');
+
+  // a word inside the label: "maps" → "Google Maps"
+  const inside = resolveSpoken('maps', apps);
+  assert.equal(inside.kind, 'one');
+  assert.equal(inside.kind === 'one' && inside.app.label, 'Maps');
+
+  // two apps, one question, no wrong app
+  const two = resolveSpoken('navneet', apps);
+  assert.equal(two.kind, 'many');
+  assert.ok(two.kind === 'many' && two.apps.length >= 2, 'both apps are offered');
+  assert.match(whichOne('navneet', two.kind === 'many' ? two.apps : []), /which one\?/i);
+
+  assert.equal(resolveSpoken('qzzxwv', apps).kind, 'none');
+  assert.equal(plain('Open the WhatsApp app'), 'whatsapp');
+  assert.equal(soundKey('whatsapp'), soundKey('vhatsapp'), 'the sound survives a mis-hearing');
+});
+
+test('the live controls are real switches, labelled for TalkBack', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const talk = await readFile('android/app/src/main/java/com/nick/bridge/TalkActivity.kt', 'utf8');
+  const service = await readFile('android/app/src/main/java/com/nick/bridge/VoiceService.kt', 'utf8');
+  const prefs = await readFile('android/app/src/main/java/com/nick/bridge/NickPrefs.kt', 'utf8');
+
+  // the two mutes are different things, in the model and in the switches
+  assert.match(prefs, /fun micMuted\(/, 'the microphone has its own switch');
+  assert.match(prefs, /fun voiceMuted\(/, 'and so does the voice');
+  assert.match(service, /if \(NickPrefs\.micMuted\(this\)\) \{[\s\S]{0,200}MICROPHONE_OFF/, 'a closed microphone is a state, not a label');
+
+  // Stop Nick silences the voice and does not stop the task
+  const silence = talk.slice(talk.indexOf('private fun silenceNick()'), talk.indexOf('private fun paintMic()'));
+  assert.match(silence, /tts\?\.stop\(\)/, 'it stops the speaking');
+  assert.ok(!/stopRun\(|send\(/.test(silence), 'it does not cancel the task or send a command');
+
+  // every live control has a spoken label and a state, and is big enough to press
+  assert.match(talk, /minHeight = dp\(52\)/);
+  assert.match(talk, /stateDescription/, 'the switches expose their state');
+  assert.match(talk, /ACCESSIBILITY_LIVE_REGION_POLITE/, 'status changes are announced politely, not constantly');
+  assert.ok(!/ACCESSIBILITY_LIVE_REGION_ASSERTIVE/.test(talk), 'and never interrupt what the person is hearing');
+});
+
+test('Android 17: the microphone is a typed foreground service, and listening is never faked', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const manifest = await readFile('android/app/src/main/AndroidManifest.xml', 'utf8');
+  const service = await readFile('android/app/src/main/java/com/nick/bridge/VoiceService.kt', 'utf8');
+
+  assert.match(manifest, /android\.permission\.FOREGROUND_SERVICE_MICROPHONE/, 'the microphone type is declared');
+  assert.match(manifest, /android:foregroundServiceType="microphone"/, 'and used by the service');
+  assert.match(manifest, /android\.permission\.POST_NOTIFICATIONS/, 'the shade entry is allowed on 13+');
+  assert.match(manifest, /android\.permission\.FOREGROUND_SERVICE_MEDIA_PROJECTION/, 'screen sharing has its own type');
+  assert.match(manifest, /enableOnBackInvokedCallback="true"/, 'predictive back is opted in');
+
+  // the state machine names the mute, and the notification follows the state
+  assert.match(service, /MICROPHONE_OFF/, 'the state exists');
+  assert.match(service, /State\.MICROPHONE_OFF -> "Microphone off"/, 'and the shade says so');
+  assert.ok(!/notification\("Listening"\)/.test(service), 'the shade never claims to listen while muted');
 });

@@ -71,6 +71,7 @@ class TalkActivity : AppCompatActivity() {
     private lateinit var liveBar: LinearLayout
     private lateinit var liveToggle: Button
     private lateinit var muteButton: Button
+    private lateinit var micButton: Button
     private lateinit var liveTalk: Button
     private var live = false
 
@@ -104,6 +105,14 @@ class TalkActivity : AppCompatActivity() {
             text = "starting…"
             textSize = 12f
             setPadding(0, 8, 0, 16)
+            /**
+             * TalkBack reads a status line when it changes, and only then.
+             *
+             * POLITE waits its turn instead of interrupting, which is the difference between
+             * "listening" being announced once and every partial transcript being read out
+             * over the person who is still speaking.
+             */
+            accessibilityLiveRegion = android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         root.addView(status)
 
@@ -114,10 +123,12 @@ class TalkActivity : AppCompatActivity() {
         val picker = Spinner(this).apply {
             adapter = ArrayAdapter(this@TalkActivity, android.R.layout.simple_spinner_dropdown_item, langs)
             setSelection(Voice.choice(this@TalkActivity).ordinal, false)
+            contentDescription = "Answer language"
             onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
                     Voice.setChoice(this@TalkActivity, Voice.Choice.entries[position])
-                    applyTtsLanguage(Locale.getDefault())
+                    // the answer's language, not the menu's
+                    applyTtsLanguage(Voice.tagFor(this@TalkActivity, transcript.text?.toString() ?: ""))
                 }
                 override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
             }
@@ -127,6 +138,9 @@ class TalkActivity : AppCompatActivity() {
         mic = Button(this).apply {
             text = "🎤 Tap and speak"
             isAllCaps = false
+            // what the button does is read out, not the emoji that draws it
+            contentDescription = "Talk to Nick — tap to speak"
+            minHeight = dp(52)
             setOnClickListener { toggleListening() }
         }
         root.addView(mic)
@@ -143,41 +157,97 @@ class TalkActivity : AppCompatActivity() {
         liveToggle = Button(this).apply {
             isAllCaps = false
             text = if (live) "● Live mode on" else "◎ Live mode"
+            contentDescription = if (live) "Live mode on — tap to end" else "Start Live mode"
+            minHeight = dp(52)
             setOnClickListener { setLive(!live) }
         }
         root.addView(liveToggle)
 
         liveBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+            /**
+             * One control per row, and every row tall enough to hit without looking.
+             *
+             * A row of emoji buttons is unreadable to TalkBack and unpressable with a thumb
+             * on a tablet held at arm's length. Vertical, full width, 52dp, a real label and a
+             * state description: the accessibility requirement and the usability requirement
+             * are the same requirement here.
+             */
+            orientation = LinearLayout.VERTICAL
             visibility = if (live) android.view.View.VISIBLE else android.view.View.GONE
         }
-        fun liveButton(label: String, onClick: () -> Unit): Button =
+        fun liveButton(label: String, spoken: String, onClick: () -> Unit): Button =
             Button(this).apply {
                 text = label
+                contentDescription = spoken
                 isAllCaps = false
-                textSize = 12f
-                setPadding(6, 0, 6, 0)
+                textSize = 15f
+                minHeight = dp(52)
+                gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
+                setPadding(dp(12), 0, dp(12), 0)
                 setOnClickListener { onClick() }
             }.also { liveBar.addView(it) }
 
-        liveButton("📷 Camera") { askToLook(camera = true) }
-        liveButton("🖥 Screen") { askToLook(camera = false) }
-        val talkButton = liveButton("🎤 Tap to speak") { dictate() }
+        liveButton("📷 Camera", "Look through the camera and describe what you see") { askToLook(camera = true) }
+        liveButton("🖥 Screen", "Look at the screen and describe what is on it") { askToLook(camera = false) }
+
+        val talkButton = liveButton("🎤 Tap to speak", "Speak one sentence to Nick") { dictate() }
         liveTalk = talkButton
-        muteButton = liveButton(if (NickPrefs.voiceMuted(this)) "🔇 Muted" else "🔊 Sound") {
+
+        /**
+         * The microphone, honestly.
+         *
+         * This is a real switch: off cancels the recogniser *and* tells the background service
+         * to close its microphone, so nothing is listening and nothing claims to be. Nick's
+         * voice is a different switch, below, because a person may want to talk to a silent
+         * assistant (a room with other people in it) or to hear answers without the
+         * microphone being open at all.
+         */
+        micButton = liveButton(
+            if (NickPrefs.micMuted(this)) "🎤 Microphone off" else "🎤 Microphone on",
+            if (NickPrefs.micMuted(this)) "Microphone is off — tap to turn it on"
+            else "Microphone is on — tap to turn it off",
+        ) {
+            val off = !NickPrefs.micMuted(this)
+            VoiceService.setMicMuted(this, off)
+            if (off) {
+                wantListening = false
+                runCatching { recognizer?.cancel() }
+                mic.text = "🎤 Tap and speak"
+            } else if (live && NickPrefs.handsFree(this)) {
+                wantListening = true
+                resumeListening()
+            }
+            paintMic()
+            toast(if (off) "Microphone off — nothing is listening" else "Microphone on")
+        }
+
+        muteButton = liveButton(
+            if (NickPrefs.voiceMuted(this)) "🔇 Nick's voice off" else "🔊 Nick's voice on",
+            if (NickPrefs.voiceMuted(this)) "Nick's voice is off — tap to let him speak"
+            else "Nick's voice is on — tap to silence him",
+        ) {
             val muted = !NickPrefs.voiceMuted(this)
-            NickPrefs.setVoiceMuted(this, muted)
-            muteButton.text = if (muted) "🔇 Muted" else "🔊 Sound"
-            if (muted) runCatching { tts?.stop() }
+            VoiceService.setVoiceMuted(this, muted)
+            if (muted) {
+                runCatching { tts?.stop() }
+                speaking = false
+            }
+            paintMute()
             toast(if (muted) "Nick will stay quiet — the ears are still on" else "Nick can speak again")
         }
-        liveButton("⏹ Stop") { stopRun() }
+
+        // Stop Nick stops the voice and nothing else. It must never send a command.
+        liveButton("⏹ Stop Nick", "Stop Nick speaking, keep listening") { silenceNick() }
+        liveButton("🛑 Stop this task", "Stop the task Nick is working on") { stopRun() }
+        liveButton("✖ End Live", "End Live mode and stop listening") { setLive(false) }
         root.addView(liveBar)
 
         root.addView(Button(this).apply {
             text = "Stop Nick"
+            contentDescription = "Stop Nick speaking"
             isAllCaps = false
-            setOnClickListener { stopRun() }
+            minHeight = dp(52)
+            setOnClickListener { silenceNick() }
         })
 
         transcript = TextView(this).apply {
@@ -203,7 +273,7 @@ class TalkActivity : AppCompatActivity() {
                     append("(this phone has no text-to-speech — Nick will answer in text only)")
                     return@runOnUiThread
                 }
-                applyTtsLanguage(Locale.getDefault())
+                applyTtsLanguage(Voice.remembered(this@TalkActivity) ?: "en-IN")
                 // the microphone comes back the moment Nick stops talking
                 tts?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) { speaking = true }
@@ -254,14 +324,22 @@ class TalkActivity : AppCompatActivity() {
      * thing this phone actually has installed. A missing Telugu voice must not
      * silence Nick — an English voice reading Telugu is odd, silence is broken.
      */
-    private fun applyTtsLanguage(fallback: Locale) {
+    /**
+     * The voice for a language tag — and never `Locale.getDefault()`.
+     *
+     * That default is the language of the tablet's menus. It was the direct cause of the
+     * reported "Telugu speech, English answer": the text was Telugu and the voice was chosen
+     * from the settings screen. If the language is missing the request still stands, so the
+     * engine uses the closest voice it has rather than a different language entirely.
+     */
+    private fun applyTtsLanguage(tag: String) {
         val engine = tts ?: return
-        val wanted = Voice.localeFor(this, saidLang)
+        val wanted = java.util.Locale.forLanguageTag(tag.ifBlank { Voice.speechTag(this, "", null) })
         val available = runCatching { engine.isLanguageAvailable(wanted) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
-        val chosen = if (available >= TextToSpeech.LANG_AVAILABLE) wanted else fallback
-        runCatching { engine.language = chosen }
-        if (available < TextToSpeech.LANG_AVAILABLE && Voice.choice(this) == Voice.Choice.AUTO) {
-            status.text = "no ${wanted.displayLanguage} voice on this phone — speaking ${chosen.displayLanguage}"
+        runCatching { engine.language = wanted }
+        if (available < TextToSpeech.LANG_AVAILABLE) {
+            // a fact for the screen, not a sentence for the ear
+            status.text = "no ${wanted.displayLanguage} voice on this phone — install it in Settings → Text-to-speech"
         }
     }
 
@@ -479,7 +557,9 @@ class TalkActivity : AppCompatActivity() {
             // Entering live is a request to talk, not an instruction to be silent: an old
             // mute left over from a previous session is why the volume "was not coming".
             NickPrefs.setVoiceMuted(this, false)
-            muteButton.text = "🔊 Sound"
+            NickPrefs.setMicMuted(this, false)
+            paintMute()
+            paintMic()
             /**
              * One microphone at a time.
              *
@@ -534,6 +614,12 @@ class TalkActivity : AppCompatActivity() {
      * mode quiet enough to sit in a room with.
      */
     private fun dictate() {
+        // a closed microphone is not a listening microphone: say which one it is
+        if (NickPrefs.micMuted(this)) {
+            toast("Microphone is off — turn it on in Live")
+            status.text = "microphone off"
+            return
+        }
         if (busy) {
             toast("Nick is still working — press ⏹ Stop first")
             return
@@ -661,6 +747,47 @@ class TalkActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * "Stop Nick" — the voice only.
+     *
+     * Cancelling the speech engine is the whole function. It does not send a command, it does
+     * not touch the run, and it does not close the microphone: the person asked for quiet,
+     * not for the end of the conversation.
+     */
+    private fun silenceNick() {
+        runCatching { tts?.stop() }
+        speaking = false
+        VoiceService.silence()
+        status.text = "stopped speaking — still listening"
+        toast("Nick is quiet — still listening")
+    }
+
+    /** The microphone row says what the microphone is doing, in words TalkBack reads. */
+    private fun paintMic() {
+        if (!::micButton.isInitialized) return
+        val off = NickPrefs.micMuted(this)
+        micButton.text = if (off) "🎤 Microphone off" else "🎤 Microphone on"
+        micButton.contentDescription =
+            if (off) "Microphone is off — tap to turn it on" else "Microphone is on — tap to turn it off"
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            micButton.stateDescription = if (off) "Off" else "On"
+        }
+    }
+
+    /** And the same for the voice — a separate switch, with a separate sentence. */
+    private fun paintMute() {
+        if (!::muteButton.isInitialized) return
+        val muted = NickPrefs.voiceMuted(this)
+        muteButton.text = if (muted) "🔇 Nick's voice off" else "🔊 Nick's voice on"
+        muteButton.contentDescription =
+            if (muted) "Nick's voice is off — tap to let him speak" else "Nick's voice is on — tap to silence him"
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            muteButton.stateDescription = if (muted) "Off" else "On"
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
     private fun stopRun() {
         val base = base ?: return
         val sessionId = session
@@ -684,7 +811,7 @@ class TalkActivity : AppCompatActivity() {
         if (said.isEmpty()) return
         // muted means muted: the transcript still updates, the speaker stays off
         if (NickPrefs.voiceMuted(this)) return
-        applyTtsLanguage(Locale.getDefault())
+        applyTtsLanguage(Voice.speechTag(this, said, null))
         speaking = true
         runCatching {
             tts?.speak(said, TextToSpeech.QUEUE_FLUSH, null, "nick-" + System.currentTimeMillis())

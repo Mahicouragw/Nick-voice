@@ -174,6 +174,8 @@ class BubbleService : Service() {
             VoiceService.State.ACTION_EXECUTING -> "●" to "#1f2937"
             VoiceService.State.SPEAKING_RESPONSE,
             VoiceService.State.ACTIVATION_RESPONSE -> "🔊" to "#111318"
+            // the bubble must not say "listening" while the microphone is switched off
+            VoiceService.State.MICROPHONE_OFF -> "🔇" to "#111318"
             else -> "🎤" to "#111318"
         }
         if (view.text != face) {
@@ -182,6 +184,7 @@ class BubbleService : Service() {
                 "…" -> "Nick is listening"
                 "●" -> "Nick is working"
                 "🔊" -> "Nick is answering"
+                "🔇" -> "Nick's microphone is off"
                 else -> "Talk to Nick"
             }
         }

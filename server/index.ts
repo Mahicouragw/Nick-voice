@@ -42,6 +42,7 @@ import { createBridgeHub, type BridgeDevice } from './bridge.ts';
 import { forUser, forUserError } from '../shared/userText.ts';
 import { LIMITS } from '../shared/limits.ts';
 import { QUOTA, freshLedger, quotaSentence, spend, standing, type Ledger } from '../shared/quota.ts';
+import { LANG_TAG, languageRequest, replyLanguage, speechLanguage, type Lang } from '../shared/lang.ts';
 import { bridgeToken } from './tokens.ts';
 import type { AgentEvent, MediaFile } from '../shared/types.ts';
 
@@ -598,6 +599,28 @@ const MAX_PARALLEL_RUNS = LIMITS.parallelRuns;
  */
 const ledgers = new Map<string, Ledger>();
 
+/**
+ * The language each conversation is being held in.
+ *
+ * Kept on the server because the *answer* is written here: the phone's system language used
+ * to decide how a sentence was pronounced, which is how a Telugu question came back in
+ * English. A conversation keeps its language until the person changes it — by asking for one
+ * ("speak in English", "తెలుగులో మాట్లాడు") or by plainly speaking another one.
+ */
+const conversationLang = new Map<string, Lang>();
+
+function languageOf(sessionId: string, goal: string): Lang {
+  const asked = languageRequest(goal);
+  if (asked) {
+    conversationLang.set(sessionId, asked);
+    return asked;
+  }
+  const remembered = conversationLang.get(sessionId) ?? null;
+  const heard = replyLanguage(goal, remembered);
+  if (heard !== 'en') conversationLang.set(sessionId, heard);
+  return heard;
+}
+
 function ledgerFor(req: express.Request): Ledger {
   const who = clientOf(req);
   const existing = ledgers.get(who) ?? freshLedger(Date.now());
@@ -666,10 +689,23 @@ app.post('/api/run', async (req, res) => {
    * truth (which provider failed, what the key said) is logged on the server and
    * never sent: a person asked for a song, not for a diagnosis of the deployment.
    */
+  /** the language this conversation is in, from the sentence that started it */
+  const heardLang = languageOf(s.id, goal);
+
   const clean = (e: AgentEvent | { type: string; [k: string]: unknown }) => {
-    const type = String((e as { type?: string }).type ?? '');
+    const type = String((e as { type?: unknown }).type ?? '');
     const text = (e as { text?: unknown }).text;
     if (typeof text !== 'string') return e;
+    /**
+     * Every sentence that will be spoken carries the language it must be spoken in.
+     *
+     * The phone no longer guesses: the tag travels with the text, so the speech engine is
+     * chosen by the letters of the answer and the person's own language, never by the
+     * language of the tablet's menus.
+     */
+    if ((type === 'assistant' || type === 'say') && text.trim()) {
+      return { ...e, lang: LANG_TAG[speechLanguage(forUser(text, ''))] };
+    }
     if (type === 'error') return { ...e, text: forUserError(text) };
     if (type === 'assistant' || type === 'say') return { ...e, text: forUser(text, 'One moment — I could not finish that.') };
     if (type === 'thought') return { ...e, text: forUser(text, '') };
@@ -754,7 +790,13 @@ app.post('/api/run', async (req, res) => {
   write({
     type: 'meta',
     at: Date.now(),
-    data: { planner: planner.name, model: provider?.model ?? null, mode: s.settings.mode, speed: s.settings.speed },
+    data: {
+      planner: planner.name,
+      model: provider?.model ?? null,
+      mode: s.settings.mode,
+      speed: s.settings.speed,
+      lang: LANG_TAG[heardLang],
+    },
   });
   write({ type: 'screen', at: Date.now(), screen: s.device.observe() });
 
