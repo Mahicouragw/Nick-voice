@@ -253,7 +253,7 @@ jobs:
           APK=$(find android/app/build/outputs/apk -name '*.apk' | head -1)
           [ -n "$APK" ] || { echo "::error title=No APK::look at the assemble step"; exit 1; }
           echo "APK: $APK ($(stat -c%s "$APK") bytes)"
-          unzip -l "$APK" | grep -E "assets/model-en-us/" | head -20
+          unzip -l "$APK" | grep -E "assets/model-en-us/" | head -20 || echo "no model files (expected when the model cannot pronounce the phrase)"
           COUNT=$(unzip -l "$APK" | grep -c "assets/model-en-us/" || true)
           VERDICT=$(unzip -p "$APK" assets/wake-lexicon.txt 2>/dev/null || true)
           echo "model files in the APK: $COUNT"
