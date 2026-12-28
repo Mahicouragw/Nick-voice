@@ -117,6 +117,7 @@ object WakeEars {
         if (running.get() || thread?.isAlive == true) return
         if (!installed(ctx)) {
             diag = "no model on this build"
+            Wake.log("the wake-word model is not in this APK")
             return
         }
         val loaded = model
@@ -132,6 +133,7 @@ object WakeEars {
         }
         loading = true
         diag = "loading the wake-word model…"
+        Wake.log("loading the wake-word model ($VERSION)")
         Thread({
             try {
                 val dir = unpack(ctx.applicationContext)
@@ -140,11 +142,13 @@ object WakeEars {
                 ready = true
                 loading = false
                 diag = "model ready"
+                Wake.log("model ready")
                 main.post { if (wanted && onWake != null) loop(ctx.applicationContext, m) }
             } catch (err: Throwable) {
                 loading = false
                 loadError = err.message ?: err.javaClass.simpleName
                 diag = "model failed: $loadError"
+                Wake.failed("the wake-word model would not load: $loadError")
             }
         }, "nick-wake-load").start()
     }
@@ -176,45 +180,103 @@ object WakeEars {
     private fun loop(ctx: Context, m: Model) {
         if (running.getAndSet(true)) return
         val t = Thread({
-            var record: AudioRecord? = null
             var recognizer: Recognizer? = null
+            var record: AudioRecord? = null
             try {
                 recognizer = build(m)
-                record = open()
-                if (record == null) {
-                    diag = "the microphone would not open"
-                    return@Thread
-                }
-                record.startRecording()
-                diag = "waiting for the wake word (on-device)"
-                val buffer = ShortArray(CHUNK)
+                /**
+                 * One microphone, opened once, and kept open.
+                 *
+                 * The old loop let the `finally` block end everything on the first error, so a
+                 * single failed read — a call arriving, another app grabbing the input, the
+                 * platform revoking the input during an app switch — turned the wake word off
+                 * for the rest of the session while the notification still said Listening.
+                 * A failed capture is now retried, with a growing pause, until it works or
+                 * the person stops listening.
+                 */
+                var backoff = 250L
                 while (running.get()) {
-                    val n = record.read(buffer, 0, buffer.size)
-                    if (n <= 0) {
-                        diag = "the microphone returned nothing ($n)"
-                        Thread.sleep(200)
+                    val mic = open()
+                    if (mic == null) {
+                        Wake.failed("the microphone would not open")
+                        diag = "the microphone would not open"
+                        Thread.sleep(backoff)
+                        backoff = (backoff * 2).coerceAtMost(4_000)
                         continue
                     }
-                    val r = recognizer
-                    val said = try {
-                        if (r.acceptWaveForm(buffer, n)) JSONObject(r.result).optString("text", "")
-                        else JSONObject(r.partialResult).optString("partial", "")
-                    } catch (err: Throwable) {
-                        diag = "spotter: ${err.message}"
-                        ""
+                    record = mic
+                    Wake.opening("on-device spotter")
+                    mic.startRecording()
+                    if (mic.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                        Wake.failed("the microphone did not start recording")
+                        diag = "the microphone did not start recording"
+                        runCatching { mic.release() }
+                        record = null
+                        Thread.sleep(backoff)
+                        backoff = (backoff * 2).coerceAtMost(4_000)
+                        continue
                     }
-                    if (said.isNotBlank()) {
-                        heard = said.take(60)
-                        if (VoiceService.hasWakeWord(said)) {
-                            running.set(false)
-                            diag = "heard: \"$heard\""
-                            main.post { onWake?.invoke() }
-                            return@Thread
+                    diag = "waiting for the wake word (on-device)"
+                    Wake.log("spotter running · waiting for the wake word")
+                    backoff = 250L
+                    val buffer = ShortArray(CHUNK)
+                    var quiet = 0
+                    while (running.get()) {
+                        val n = mic.read(buffer, 0, buffer.size)
+                        if (n <= 0) {
+                            // not fatal: a call, a route change, another owner of the input
+                            quiet += 1
+                            if (quiet == 1) Wake.failed("the microphone returned nothing ($n)")
+                            diag = "the microphone returned nothing ($n)"
+                            if (quiet > 8) break
+                            Thread.sleep(120)
+                            continue
                         }
+                        quiet = 0
+                        Wake.frame()
+                        val r = recognizer
+                        val said = try {
+                            if (r!!.acceptWaveForm(buffer, n)) JSONObject(r.result).optString("text", "")
+                            else JSONObject(r.partialResult).optString("partial", "")
+                        } catch (err: Throwable) {
+                            diag = "spotter: ${err.message}"
+                            Wake.failed("spotter: ${err.message}")
+                            ""
+                        }
+                        if (said.isNotBlank()) {
+                            heard = said.take(60)
+                            Wake.heard(said)
+                            if (VoiceService.hasWakeWord(said)) {
+                                /**
+                                 * A wake word heard twice in one second is one word. Without
+                                 * this, a single "Nick" opened two conversations and the second
+                                 * one captured Nick's own acknowledgement as the command.
+                                 */
+                                val now = System.currentTimeMillis()
+                                if (now - lastDetection < 1_500) {
+                                    Wake.log("duplicate detection ignored")
+                                } else {
+                                    lastDetection = now
+                                    running.set(false)
+                                    diag = "heard: \"$heard\""
+                                    Wake.detected(said)
+                                    main.post { onWake?.invoke() }
+                                    return@Thread
+                                }
+                            }
+                        }
+                    }
+                    runCatching { mic.stop() }
+                    runCatching { mic.release() }
+                    record = null
+                    if (running.get()) {
+                        Wake.log("capture ended — reopening the microphone")
+                        Thread.sleep(150)
                     }
                 }
             } catch (err: Throwable) {
                 diag = "ears stopped: ${(err.message ?: err.javaClass.simpleName).take(60)}"
+                Wake.failed("ears stopped: ${(err.message ?: err.javaClass.simpleName).take(80)}")
             } finally {
                 runCatching { record?.stop() }
                 runCatching { record?.release() }

@@ -126,3 +126,67 @@ Three guards make "silent and dead" unreachable:
    speech service, and the notification says so;
 2. the watchdog re-arms anything that is neither hearing nor speaking after ten seconds;
 3. a late model load can never open a second microphone behind the recogniser.
+
+---
+
+## The failure that mattered: Live mode owned the microphone (v0.3.39)
+
+**Symptom.** Open Nick, press Live, switch to Instagram, say "Nick" — nothing. The screen had
+said Listening.
+
+**Root cause, in one line.** `TalkActivity.setLive(true)` did this:
+
+```kotlin
+NickPrefs.setListening(this, false)
+stopService(Intent(this, VoiceService::class.java))   // the service that owns the wake word
+startListening()                                       // the ACTIVITY's own recogniser
+```
+
+An `Activity` holds the microphone only while it is in front. The moment another app came
+forward, the platform tore that recogniser down, and the service that could have kept the wake
+word alive had already been stopped. So in Instagram, Chrome, YouTube, the lock screen — there
+was **no microphone owner at all**, while the UI still said Listening. The notification was not
+lying about a state; it was describing a service that had been deliberately stopped.
+
+**Fix.** One microphone, one owner, and the owner is the service:
+
+- `setLive(true)` now starts `VoiceService` and sets `NickPrefs.listening` — it never opens a
+  recogniser of its own, and never stops the service.
+- The buttons on the Live bar are remote controls for the service (`VoiceService.listenOnce`,
+  `setMicMuted`, `setVoiceMuted`, `silence`).
+- The status line is a *report*: it prints `VoiceService.state` and `Wake.summary()` once a
+  second, so "listening" can only appear when the state says so.
+
+### The rest of the pipeline, traced
+
+```
+WakeEars (Vosk, on-device, grammar "nick|nike|nik|nicky|knick")
+  → AudioRecord(VOICE_RECOGNITION, 16 kHz mono, 200 ms frames)   ← reopened on failure, counted
+  → Wake.frame()  (frames/second is the proof the microphone is live)
+  → hasWakeWord()                                                 ← first three words only
+  → VoiceService.onWakeWord()                                     ← the only door to a conversation
+  → acknowledgeNow()  ("చెప్పండి, వింటున్నాను." — local TTS, no network)
+  → 200 ms → command recogniser takes the microphone (SpeechRecognizer)
+  → transcript ("Chrome ఓపెన్ చేయి")  → /api/run → accessibility action → verified result → speech
+  → conversation window stays open for follow-ups (45 s) → then back to the wake word
+```
+
+### Verification, on the tablet
+
+1. Settings → **Run diagnostics**. The panel prints: `live mode`, the microphone state, and
+   `wake: detections … · frames … · first frame … · ack …ms`, followed by the last 14
+   transitions.
+2. Leave the app in **Instagram** and pull the notification shade down: the sub-text carries the
+   same numbers. If `frames` is not growing, the microphone is not open; if it is growing and
+   `detections` stays 0, the engine is hearing but not matching — say the name closer to the
+   tablet and check `engine heard: "…"` in the trace.
+3. With a cable: `adb logcat -s NickWake` prints the same story with timestamps.
+
+### What needs an account, and what does not
+
+Porcupine was evaluated as requested and is **not** integrated, because its custom keyword
+("Nick", a one-word `.ppn`) requires a Picovoice **AccessKey** and a model generated in their
+console from the owner's account. No key exists in this repository and none may be fabricated.
+Vosk keyword spotting is the engine that works with no key, no account, no network and no
+quota, and it hears any word rather than one pre-trained phrase. If an AccessKey is supplied
+later, `WakeEars` is the single seam to swap: one `start()`, one callback.

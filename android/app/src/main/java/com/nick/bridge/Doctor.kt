@@ -38,6 +38,11 @@ object Doctor {
         log("ears: " + (if (VoiceService.running) "on" else "OFF — press \"Always listen\"") +
             " · wake word ${if (NickPrefs.wakeRequired(ctx)) "required" else "not required"} · ${VoiceService.diag}")
         log("ears detail: " + VoiceService.stats)
+        log("live mode: " + if (NickPrefs.liveMode(ctx)) "on — the service owns the microphone" else "off")
+        log("microphone: " + if (NickPrefs.micMuted(ctx)) "muted" else "on" +
+            " · acknowledgement " + if (NickPrefs.speakAck(ctx)) "spoken" else "silent")
+        log(Wake.summary())
+        Wake.recent(14).forEach { log("  $it") }
         log(
             "on-device ears: " + when {
                 !WakeEars.installed(ctx) -> "no model in this build"
