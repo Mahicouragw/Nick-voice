@@ -1348,6 +1348,23 @@ class VoiceService : Service() {
         }
     }
 
+    /**
+     * The same sentence in the language Nick is speaking.
+     *
+     * Every spoken string in this service is written once, in all six, and chosen by what the
+     * person actually used — English first, because that is the fallback when nothing has been
+     * said yet.
+     */
+    private fun line(en: String, te: String, hi: String, ta: String, kn: String, ml: String): String =
+        when (Voice.remembered(this)?.substringBefore('-')) {
+            "te" -> te
+            "hi" -> hi
+            "ta" -> ta
+            "kn" -> kn
+            "ml" -> ml
+            else -> en
+        }
+
     /** One word, in the language the phone is in. */
     /**
      * Is the conversation still open from the last wake?
