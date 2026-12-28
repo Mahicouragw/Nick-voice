@@ -69,6 +69,9 @@ object WakeEars {
     private val GRAMMAR =
         """["nick", "hey nick", "ok nick", "nike", "nicky", "nik", "nikki", "[unk]"]"""
 
+    /** The last time the word fired here: one "Nick" is one conversation, not two. */
+    private var lastDetection = 0L
+
     @Volatile var ready = false
         private set
 

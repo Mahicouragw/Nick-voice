@@ -385,7 +385,11 @@ class NickAccessibilityService : AccessibilityService() {
     private fun pressEnter(): Pair<Boolean, String> {
         val root = rootInActiveWindow
         val field = focusedNode()?.takeIf { it.isEditable } ?: firstEditable(root)
-        if (field != null && field.performAction(AccessibilityNodeInfo.ACTION_IME_ENTER)) return true to "pressed enter"
+        // the IME action is an AccessibilityAction, not a bare int constant: the plain
+        // `ACTION_IME_ENTER` does not exist, which is why this file did not compile
+        if (field != null && field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) {
+            return true to "pressed enter"
+        }
         if (root != null) {
             val search = ArrayList<AccessibilityNodeInfo>()
             collectByLabel(root, "search", "", search, 120)
@@ -464,14 +468,14 @@ class NickAccessibilityService : AccessibilityService() {
      * "swiped down" when nothing moved is worse than an honest no, because the agent
      * then believes it has seen content it has never seen.
      */
-    private fun scroll(direction: String, amount: Int, done: (Boolean, String) -> Unit) {
+    private fun scroll(direction: String, amount: Int, done: (Pair<Boolean, String>) -> Unit) {
         // A list's own scroll action only knows up and down. Using it for "left"/"right"
         // scrolled a vertical feed down when the person asked for the next page.
         if (direction == "up" || direction == "down") {
             findScrollable(rootInActiveWindow, 0)?.let { node ->
                 val action = if (direction == "down") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
                 if (node.performAction(action)) {
-                    done(true, "scrolled $direction")
+                    done(true to "scrolled $direction")
                     return
                 }
             }
@@ -494,8 +498,8 @@ class NickAccessibilityService : AccessibilityService() {
             clampX(x2, size), clampY(y2, size),
             300,
         ) { ok ->
-            if (ok) done(true, "scrolled $direction")
-            else done(false, "nothing scrolled — there is nothing list-like here to move")
+            if (ok) done(true to "scrolled $direction")
+            else done(false to "nothing scrolled — there is nothing list-like here to move")
         }
     }
 
