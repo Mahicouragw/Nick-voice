@@ -167,14 +167,16 @@ class BubbleService : Service() {
     private fun paintBubble() {
         val view = bubble ?: return
         val (face, colour) = when (VoiceService.state) {
-            VoiceService.State.IDLE_LISTENING,
+            VoiceService.State.IDLE_WAKE_LISTENING,
             VoiceService.State.STARTING,
-            VoiceService.State.COMMAND_LISTENING,
-            VoiceService.State.WAKE_WORD_DETECTED -> "…" to "#1f2937"
-            VoiceService.State.COMMAND_PROCESSING,
-            VoiceService.State.ACTION_EXECUTING -> "●" to "#1f2937"
-            VoiceService.State.SPEAKING_RESPONSE,
-            VoiceService.State.ACTIVATION_RESPONSE -> "🔊" to "#111318"
+            VoiceService.State.COMMAND_CAPTURE_START,
+            VoiceService.State.COMMAND_AUDIO_RECEIVED,
+            VoiceService.State.EXACT_WAKE_DETECTED,
+            VoiceService.State.SPEECH_RECOGNITION -> "…" to "#1f2937"
+            VoiceService.State.COMMAND_INTERPRETATION,
+            VoiceService.State.ACTION_EXECUTION,
+            VoiceService.State.ACKNOWLEDGMENT -> "●" to "#1f2937"
+            VoiceService.State.RESULT_CONFIRMATION -> "🔊" to "#111318"
             // the bubble must not say "listening" while the microphone is switched off
             VoiceService.State.MICROPHONE_OFF -> "🔇" to "#111318"
             else -> "🎤" to "#111318"

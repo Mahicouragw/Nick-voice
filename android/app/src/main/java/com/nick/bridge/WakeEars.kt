@@ -77,7 +77,7 @@ object WakeEars {
      * longer options, so the recogniser can no longer produce them, so they can no longer wake
      * him.
      */
-    private val GRAMMAR = """["nick", "[unk]"]"""
+    private val GRAMMAR = """["nivaro", "[unk]"]"""
 
     /**
      * How sure the engine has to be, and how loud the room had to be.
@@ -309,7 +309,7 @@ object WakeEars {
                              */
                             val (word, conf) = firstWord(final)
                             val loud = peak >= MIN_PEAK
-                            val exact = word.equals("nick", ignoreCase = true)
+                            val exact = word.equals(WakeEngine.PHRASE, ignoreCase = true)
                             val sure = conf >= MIN_CONFIDENCE
                             val sounding = final.contains("\"text\"")
                             peak = 0.0

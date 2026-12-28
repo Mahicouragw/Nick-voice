@@ -157,6 +157,55 @@ jobs:
           du -sh "$ASSET"
           ls "$ASSET"
 
+      # Android refuses to install a build whose versionCode is lower than the installed one
+      # ("App not installed"). The number used to come from a hand-typed input, and it drifted
+      # below the tag's build number (0.3.39 was published as "b103" while carrying code 58),
+      # so an update could be un-installable. It is now derived, monotonic, and printed.
+      - name: Decide the version code (never a downgrade)
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          INPUT="${{ github.event.inputs.version_code || '' }}"
+          PREV=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>/dev/null || echo "")
+          PREV_BUILD=$(printf '%s' "$PREV" | sed -n 's/.*-b\([0-9][0-9]*\)$/\1/p')
+          PREV_BUILD=${PREV_BUILD:-0}
+          RUN=${{ github.run_number }}
+          # 200 + run number: strictly increasing for the life of the repository, and already
+          # above every code ever published (the highest hand-typed one was 59 / tag b106).
+          BEST=$(( 200 + RUN ))
+          if [ -n "$INPUT" ] && [ "$INPUT" -gt "$BEST" ] 2>/dev/null; then BEST=$INPUT; fi
+          if [ "$PREV_BUILD" -ge "$BEST" ] 2>/dev/null; then BEST=$(( PREV_BUILD + 1 )); fi
+          echo "code=$BEST" >> "$GITHUB_OUTPUT"
+          echo "versionCode: $BEST  (input '${INPUT:-none}', previous tag '${PREV:-none}' → build ${PREV_BUILD}, run ${RUN})"
+          if [ "$PREV_BUILD" -ge "$BEST" ] 2>/dev/null; then
+            echo "::error title=Version code would go backwards::previous build ${PREV_BUILD}, new ${BEST}"
+            exit 1
+          fi
+
+      # "Can the bundled engine actually say this word?" — asked of the model itself, per build.
+      # A grammar-constrained decoder can only return words in the model's lexicon, so a phrase
+      # that is not there is a phrase the offline spotter physically cannot hear. The answer is
+      # written into the APK, and the app chooses its engine from it instead of pretending.
+      - name: Can the offline engine hear the phrase?
+        run: |
+          set -euo pipefail
+          ASSET=android/app/src/main/assets/model-en-us
+          PHRASE=nivaro
+          FOUND=no
+          for f in "$ASSET/graph/words.txt" "$ASSET/words.txt" "$ASSET/graph/lexicon.txt"; do
+            [ -f "$f" ] || continue
+            echo "checking $f ($(wc -l < "$f") words)"
+            if awk '{print tolower($1)}' "$f" | grep -qx "$PHRASE"; then FOUND=yes; fi
+          done
+          mkdir -p android/app/src/main/assets
+          printf '%s=%s\n' "$PHRASE" "$FOUND" > android/app/src/main/assets/wake-lexicon.txt
+          cat android/app/src/main/assets/wake-lexicon.txt
+          if [ "$FOUND" = no ]; then
+            echo "::warning title=The offline model cannot pronounce the phrase::\"$PHRASE\" is not in the model's lexicon, so the grammar-constrained spotter cannot hear it. This build uses the phone's speech service for the phrase and says so in Diagnostics. See docs/WAKE.md."
+          fi
+
       - name: Assemble (release if signed, otherwise a debug test build)
         working-directory: android
         run: |
@@ -166,7 +215,7 @@ jobs:
           echo "gradle $TASK"
           gradle --no-daemon "$TASK" \
             -PappId="${{ github.event.inputs.app_id || 'com.nick.bridge6' }}" \
-            -PversionCode="${{ github.event.inputs.version_code || '2' }}" \
+            -PversionCode="${{ steps.version.outputs.code }}" \
             -PversionName="${{ github.event.inputs.version_name || '0.2.0' }}" \
             -PserverUrl="${{ github.event.inputs.server_url }}" \
             -PbridgeToken="${{ github.event.inputs.bridge_token }}" 2>&1 | tee /tmp/gradle.log
@@ -206,6 +255,9 @@ jobs:
             echo "::error title=No wake-word model::the app would fall back to the phone's speech service"
             exit 1
           fi
+          unzip -p "$APK" assets/wake-lexicon.txt || { echo "::error title=No phrase verdict::assets/wake-lexicon.txt missing"; exit 1; }
+          echo "versionCode in the APK:"
+          ${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/*/aapt2 dump badging "$APK" 2>/dev/null | head -3 || true
           unzip -l "$APK" | grep -E "lib/(arm64-v8a|armeabi-v7a)/libvosk.so" || true
 
       - name: Prove the APK is signed with the repo key
@@ -250,7 +302,7 @@ jobs:
         run: |
           set -euo pipefail
           VN="${{ github.event.inputs.version_name || '0.2.0' }}"
-          VC="${{ github.event.inputs.version_code || '2' }}"
+          VC="${{ steps.version.outputs.code }}"
           SIGNED="${{ steps.key.outputs.signed }}"
           TAG="nick-bridge-v${VN}-b${{ github.run_number }}"
           APK=$(find android/app/build/outputs/apk -name '*.apk' | head -1)

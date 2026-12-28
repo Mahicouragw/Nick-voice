@@ -28,6 +28,30 @@ object Wake {
 
     const val TAG = "NickWake"
 
+    /**
+     * The ten moments of one conversation, named.
+     *
+     * When a command is lost, the question is always *which* step dropped it, and the answer was
+     * never recoverable because the app recorded moods ("listening") instead of events. Every
+     * stage below is stamped with the milliseconds since the phrase was heard, so a single line
+     * of the trace says where the pipeline stopped.
+     */
+    enum class Stage(val label: String) {
+        WAKE("exact wake detected"),
+        ACK_START("acknowledgment started"),
+        ACK_DONE("acknowledgment finished"),
+        CAPTURE_START("command capture started"),
+        FIRST_FRAME("first command audio"),
+        CAPTURE_END("command capture finished"),
+        RECOGNITION("command recognised"),
+        INTERPRET("command interpreted"),
+        ACTION_START("action started"),
+        ACTION_DONE("action finished"),
+        RESULT("result confirmed"),
+        INTERRUPTION("microphone interrupted"),
+        FAILURE("stage failed"),
+    }
+
     data class Mark(val at: Long, val what: String)
 
     private const val KEEP = 60
@@ -72,6 +96,13 @@ object Wake {
     private var captureStartedAt = 0L
     private var detectedAt = 0L
 
+    /** where each stage of the current conversation happened, in ms since the wake */
+    private val stages = java.util.EnumMap<Stage, Long>(Stage::class.java)
+
+    /** the last stage that failed, and why — the answer to "where did it stop?" */
+    @Volatile var lastFailure = "none"
+        private set
+
     fun log(what: String) {
         synchronized(ring) {
             if (ring.size >= KEEP) ring.removeFirst()
@@ -103,6 +134,44 @@ object Wake {
 
     /** The name was heard and accepted. */
     fun accepted(why: String) = log("accepted: $why")
+
+    /**
+     * One stage of the conversation, stamped against the moment the phrase was heard.
+     *
+     * `Wake.stage(Stage.CAPTURE_START, "after ack")` prints `+1204ms  command capture started —
+     * after ack`. Cheap (a map write and one log line per stage, never per audio frame) and it
+     * is the only thing that makes "where was the command lost" answerable from the phone.
+     */
+    fun stage(stage: Stage, detail: String = "") {
+        val base = if (detectedAt > 0) detectedAt else System.currentTimeMillis()
+        val at = System.currentTimeMillis()
+        synchronized(stages) {
+            if (stage == Stage.WAKE) stages.clear()
+            stages[stage] = at
+        }
+        val plus = if (detectedAt > 0) "+${at - base}ms" else "+0ms"
+        log("$plus  ${stage.label}${if (detail.isBlank()) "" else " — ${detail.take(70)}"}")
+    }
+
+    /** A stage that failed, with the reason. Every failure is an event of its own. */
+    fun stageFailed(stage: Stage, why: String) {
+        lastFailure = "${stage.label}: ${why.take(80)}"
+        stage(Stage.FAILURE, "${stage.label} — ${why.take(80)}")
+    }
+
+    /** The whole conversation so far, as one line: which stages ran, and how long each took. */
+    fun timeline(): String {
+        val base: Long
+        val entries: List<Pair<Stage, Long>>
+        synchronized(stages) {
+            base = detectedAt
+            entries = stages.entries.map { it.key to it.value }
+        }
+        if (entries.isEmpty()) return "none this conversation"
+        return entries.joinToString(" → ") { (stage, at) ->
+            if (base <= 0L) stage.label else "${stage.label} +${at - base}ms"
+        }
+    }
 
     /**
      * Something was heard and refused.
@@ -179,7 +248,11 @@ object Wake {
         return "wake: detections $detections · rejected $rejections · frames $frames (${"%.0f".format(audioSeconds)}s audio)" +
             " · last frame $age · ack ${if (ackMs < 0) "—" else "${ackMs}ms"} · restarts $restarts" +
             (if (lastInterruption == "none") "" else " (last: $lastInterruption)") +
-            " · last ${if (lastError == "none") lastReject else lastError}"
+            " · last ${when {
+                lastFailure != "none" -> lastFailure
+                lastError == "none" -> lastReject
+                else -> lastError
+            }}"
     }
 
     /**
@@ -205,6 +278,8 @@ object Wake {
     }
 
     fun reset() {
+        synchronized(stages) { stages.clear() }
+        lastFailure = "none"
         frames = 0
         firstFrameMs = -1
         ackMs = -1

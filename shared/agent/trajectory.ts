@@ -39,7 +39,8 @@ export function normalizeGoal(goal: string): string {
   return goal
     .toLowerCase()
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
-    .replace(/\b(please|kindly|nick|can you|could you|now|then)\b/g, ' ')
+    // the wake word is noise in a goal whether it is said alone or in a sentence
+    .replace(/\b(please|kindly|nick|nivaro|can you|could you|now|then)\b/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }

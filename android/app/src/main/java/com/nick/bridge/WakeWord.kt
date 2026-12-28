@@ -8,26 +8,27 @@ package com.nick.bridge
  * Indian-English recogniser returns "sainik" for "Nick" — but every spelling added made the net
  * wider, so "hey nick", "ok nick" and a name inside a sentence all woke him.
  *
+ * The phrase is now "Nivaro" (*nee-vaa-ro*), one spelling, no aliases.
+ *
  * This is the same decision the server makes, mirrored line for line from `shared/wake.ts`
  * (which is the tested copy):
  *
- *  - the sentence must **begin** with the name: "Nick", never "Hey Nick", "OK Nick", "Nik";
+ *  - the sentence must **begin** with the phrase: "Nivaro", never "Hey Nivaro" or "OK Nivaro";
  *  - a bare "yes", "okay", "hello", "thanks" is neither a wake word nor a request;
  *  - inside the conversation window a sentence must still look like something said to a device;
  *  - Nick never answers his own acknowledgement.
  */
 object WakeWord {
 
-    /** The name, and the same name in the scripts Nick speaks. */
-    private val NAMES = setOf(
-        "nick",
-        "నిక్", "నిక్కు",
-        "निक", "निक्की",
-        "நிக்",
-        "ನಿಕ್",
-        "നിക്", "നിക്ക്",
-        "নিক",
-    )
+    /**
+     * The wake phrase, exactly once.
+     *
+     * The previous phrase ("Nick") needed thirty spellings because it is a common name that an
+     * Indian-English model mishears. The new phrase exists only as a wake word, so there is one
+     * spelling and no aliases: "Nivaro", pronounced *nee-vaa-ro*. "Hey Nivaro", "OK Nivaro" and
+     * every near-miss are refusals on purpose — the tests assert it.
+     */
+    private val NAMES = setOf("nivaro")
 
     private val FILLER = setOf(
         "yes", "yeah", "yep", "ya", "yup", "no", "nope", "na", "ok", "okay", "k", "kk", "hmm",
@@ -90,6 +91,21 @@ object WakeWord {
 
     /** The name, and not "nikki", "nikon", "nike" or "nice". */
     fun isWakeToken(token: String): Boolean = NAMES.contains(token.lowercase().trim())
+
+    /**
+     * Out of the engine's own hypotheses, which one begins with the phrase?
+     *
+     * A dictation recogniser returns several candidates for the same sound; checking each for an
+     * **exact** first token is not a fuzzy match — it gives the engine's alternative readings a
+     * fair hearing while keeping the phrase itself single and exact.
+     */
+    fun wakeCandidate(candidates: List<String>): String? {
+        for (candidate in candidates) {
+            val (wake, rest) = wakeAtFront(candidate)
+            if (wake) return if (rest.isEmpty()) "nivaro" else "nivaro $rest"
+        }
+        return null
+    }
 
     /** Does the sentence begin with the name? "Hey Nick" does not. */
     fun wakeAtFront(text: String): Pair<Boolean, String> {
