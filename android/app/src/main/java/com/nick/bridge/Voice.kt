@@ -66,7 +66,7 @@ object Voice {
      */
     fun detect(text: String): String {
         SCRIPTS.firstOrNull { (pattern, _) -> pattern.containsMatchIn(text) }?.let { return it.second }
-        ROMAN.firstOrNull { (_, pattern) -> pattern.containsMatchIn(text) }?.let { return it.second }
+        ROMAN.firstOrNull { (_, pattern) -> pattern.containsMatchIn(text) }?.let { return it.first }
         return "en-IN"
     }
 
