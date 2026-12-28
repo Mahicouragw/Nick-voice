@@ -355,6 +355,16 @@ class VoiceService : Service() {
     @Volatile private var finishWhenQuiet = false
     private var finishWhy = "done"
 
+    /**
+     * What the sentence being spoken is *for*: opening the microphone, or ending the conversation.
+     *
+     * Both are spoken prompts whose completion matters, and they must not be confused — a "I did
+     * not catch that, call me again" that is followed by opening the microphone is a phone that
+     * asks for a command and then waits for a phrase, which is the bug this whole release is
+     * about. One flag, checked at the handover.
+     */
+    @Volatile private var handoverEnds = false
+
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var base: String? = null
@@ -804,6 +814,7 @@ class VoiceService : Service() {
         }
         lastAckAt = System.currentTimeMillis()
         ackPending = true
+        handoverEnds = false
         setState(State.ACKNOWLEDGMENT)
         val said = acknowledgement()
         Wake.acknowledging(said)
@@ -812,8 +823,13 @@ class VoiceService : Service() {
         main.postDelayed({
             if (token != captureToken) return@postDelayed
             if (ackPending) {
-                Wake.log("the acknowledgement never reported completion — starting the capture anyway")
-                startCommandCapture("ack deadline")
+                Wake.log("the acknowledgement never reported completion — handing over anyway")
+                if (handoverEnds) {
+                    handoverEnds = false
+                    finishConversation("said goodbye")
+                } else {
+                    startCommandCapture("ack deadline")
+                }
             }
         }, ACK_DEADLINE_MS)
         if (!NickPrefs.speakAck(this) || NickPrefs.voiceMuted(this)) {
@@ -824,11 +840,16 @@ class VoiceService : Service() {
         speak(said, Voice.remembered(this) ?: Voice.speechTag(this, said))
     }
 
-    /** The acknowledgement is over (spoken, muted, or abandoned). Hand the microphone over. */
+    /** The acknowledgement is over (spoken, muted, or abandoned). Act on what it was for. */
     private fun onAckDone(why: String) {
         if (!ackPending) return
         ackPending = false
         Wake.stage(Wake.Stage.ACK_DONE, why)
+        if (handoverEnds) {
+            handoverEnds = false
+            finishConversation("said goodbye ($why)")
+            return
+        }
         startCommandCapture(why)
     }
 
@@ -923,6 +944,11 @@ class VoiceService : Service() {
      * the conversation is over.
      */
     private fun captureComplete(text: String) {
+        // a prompt is being spoken: this result belongs to a session that is already over
+        if (ackPending) {
+            Wake.log("a transcript arrived while a prompt was speaking — dropped")
+            return
+        }
         captureTimeout?.let { main.removeCallbacks(it) }
         if (mode != Mode.COMMAND) {
             wakeHeard(listOf(text))
@@ -1007,6 +1033,8 @@ class VoiceService : Service() {
         }
         val token = captureToken
         ackPending = true
+        handoverEnds = false
+        runCatching { recognizer?.cancel() }
         setState(State.ACKNOWLEDGMENT)
         val again = line(
             "Say it again.",
@@ -1041,6 +1069,7 @@ class VoiceService : Service() {
         }
         val token = captureToken
         ackPending = true
+        handoverEnds = true
         setState(State.ACKNOWLEDGMENT)
         val done = line(
             "I did not catch that. Call me again.",
@@ -1052,7 +1081,10 @@ class VoiceService : Service() {
         )
         main.postDelayed({
             if (token != captureToken) return@postDelayed
-            if (ackPending) finishConversation("gave up")
+            if (ackPending) {
+                handoverEnds = false
+                finishConversation("gave up")
+            }
         }, ACK_DEADLINE_MS)
         if (!NickPrefs.speakAck(this) || NickPrefs.voiceMuted(this)) {
             finishConversation("gave up")
@@ -1687,6 +1719,12 @@ class VoiceService : Service() {
 
         override fun onError(error: Int) {
             if (!keepListening || recognizer == null) return
+            // an error from a session cancelled on purpose (a retry prompt, a handover) is not
+            // a failure of anything: acting on it would be the retry loop that never ends
+            if (ackPending) {
+                Wake.log("ignoring \"" + errorName(error) + "\" from a session cancelled on purpose")
+                return
+            }
             lastSign = System.currentTimeMillis()
             lastErr = errorName(error)
             diag = "last: $lastErr" + if (usingGoogle) " · google" else ""

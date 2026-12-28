@@ -2596,7 +2596,9 @@ test('one wake, one acknowledgement, one command — the handover that was broke
    */
   assert.match(service, /ackPending -> onAckDone\("spoken"\)/, 'the utterance completion hands the microphone over');
   assert.match(service, /private fun onAckDone\(/, 'the handover is a named step');
-  assert.match(service, /onAckDone\(why: String\)[\s\S]{0,200}startCommandCapture\(why\)/, 'and it starts the capture');
+  const ackDone = service.slice(service.indexOf('private fun onAckDone('), service.indexOf('private fun startCommandCapture('));
+  assert.match(ackDone, /finishConversation\("said goodbye/, 'a goodbye prompt ends the conversation instead of opening a microphone');
+  assert.match(ackDone, /startCommandCapture\(why\)/, 'and an acknowledgement starts the capture');
   assert.match(service, /ACK_DEADLINE_MS/, 'a deadline starts it anyway if the engine never answers');
   assert.match(service, /private const val COMMAND_TIMEOUT_MS = 12_000L/, 'the capture has a timeout');
   assert.match(service, /"మళ్ళీ చెప్పండి\."/, 'a failed attempt asks for the sentence again');
@@ -2647,6 +2649,7 @@ test('the app only claims an on-device phrase engine when the model really has t
   assert.match(workflow, /PHRASE=nivaro/, 'for this phrase');
   assert.match(workflow, /awk '\{print tolower\(\$1\)\}'/, 'against the model\'s own word list');
   assert.match(workflow, /::warning title=The offline model cannot pronounce the phrase/, 'and says so loudly when it cannot');
+  assert.match(workflow, /rm -rf "\$ASSET"/, 'a model that cannot pronounce the phrase is not shipped for nothing');
 
   // the recogniser grammar is the phrase, and only the phrase
   assert.match(ears, /GRAMMAR = """\["nivaro", "\[unk\]"\]"""/, 'a grammar of one');

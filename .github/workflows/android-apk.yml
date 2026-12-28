@@ -204,6 +204,11 @@ jobs:
           cat android/app/src/main/assets/wake-lexicon.txt
           if [ "$FOUND" = no ]; then
             echo "::warning title=The offline model cannot pronounce the phrase::\"$PHRASE\" is not in the model's lexicon, so the grammar-constrained spotter cannot hear it. This build uses the phone's speech service for the phrase and says so in Diagnostics. See docs/WAKE.md."
+            # 36 MB of acoustic model that cannot pronounce the phrase is 36 MB the person
+            # downloads and installs for nothing. It is left out of this build, and the app is
+            # coded to use the phone's speech service when the model is absent.
+            rm -rf "$ASSET"
+            echo "the model is not packed into this APK: it cannot hear the phrase"
           fi
 
       - name: Assemble (release if signed, otherwise a debug test build)
@@ -250,12 +255,15 @@ jobs:
           echo "APK: $APK ($(stat -c%s "$APK") bytes)"
           unzip -l "$APK" | grep -E "assets/model-en-us/" | head -20
           COUNT=$(unzip -l "$APK" | grep -c "assets/model-en-us/" || true)
+          VERDICT=$(unzip -p "$APK" assets/wake-lexicon.txt 2>/dev/null || true)
           echo "model files in the APK: $COUNT"
-          if [ "$COUNT" -lt 5 ]; then
-            echo "::error title=No wake-word model::the app would fall back to the phone's speech service"
+          echo "phrase verdict: ${VERDICT:-missing}"
+          [ -n "$VERDICT" ] || { echo "::error title=No phrase verdict::assets/wake-lexicon.txt missing"; exit 1; }
+          # A model is only required when it can actually pronounce the phrase.
+          if echo "$VERDICT" | grep -q "nivaro=yes" && [ "$COUNT" -lt 5 ]; then
+            echo "::error title=No wake-word model::the verdict says the model has the phrase, but it is not in the APK"
             exit 1
           fi
-          unzip -p "$APK" assets/wake-lexicon.txt || { echo "::error title=No phrase verdict::assets/wake-lexicon.txt missing"; exit 1; }
           echo "versionCode in the APK:"
           ${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/*/aapt2 dump badging "$APK" 2>/dev/null | head -3 || true
           unzip -l "$APK" | grep -E "lib/(arm64-v8a|armeabi-v7a)/libvosk.so" || true
