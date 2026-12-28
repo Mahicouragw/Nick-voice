@@ -2062,8 +2062,19 @@ test('the wake word must come first, and is never answered with a spoken "yes?"'
    * saying yes". So "Yes?" is spoken only in the branch where the sentence was the name and
    * nothing else — never over the top of a real request.
    */
-  const blank = service.slice(service.indexOf('if (command.isBlank())'), service.indexOf('if (busy) {'));
-  assert.match(blank, /speak\(acknowledgement\(\)\)/, 'the name alone is answered');
+  /**
+   * The name is answered — at the moment it is heard.
+   *
+   * The acknowledgement moved from "after a transcript turned out to be only the name" to
+   * "the instant a genuine detection fires", which is the difference between a reply and a
+   * delay. The rule it is protecting is unchanged: a request is never talked over.
+   */
+  const wake = service.slice(service.indexOf('private fun onWakeWord()'), service.indexOf('private fun acknowledgeNow()'));
+  assert.match(wake, /acknowledgeNow\(\)/, 'the name alone is answered');
+
+  const blank = service.slice(service.indexOf('if (command.isBlank())'), service.indexOf('run(command)'));
+  assert.match(blank, /speak\(acknowledgement\(\)\)/, 'and a transcript of just the name too');
+
   const pressed = service.slice(service.indexOf('if (pressed) {'), service.indexOf('if (command.isBlank())'));
   assert.ok(!/acknowledgement\(\)/.test(pressed), 'a request is not');
 });
@@ -2324,4 +2335,115 @@ test('Android 17: the microphone is a typed foreground service, and listening is
   assert.match(service, /MICROPHONE_OFF/, 'the state exists');
   assert.match(service, /State\.MICROPHONE_OFF -> "Microphone off"/, 'and the shade says so');
   assert.ok(!/notification\("Listening"\)/.test(service), 'the shade never claims to listen while muted');
+});
+
+/* ======================================================== the wake word, really */
+
+/**
+ * The wake word failed in every other app, and the reason was architectural.
+ *
+ * Live mode stopped `VoiceService` and opened the *activity's* own recogniser. An activity
+ * owns the microphone only while it is in front; the moment the person switched to Instagram
+ * or Chrome there was no owner left at all, while the screen had already said Listening. This
+ * test pins the invariant: **one microphone, one owner, and the owner is the service.**
+ */
+test('the microphone belongs to the service, from any app, and only to it', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const talk = await readFile('android/app/src/main/java/com/nick/bridge/TalkActivity.kt', 'utf8');
+  const service = await readFile('android/app/src/main/java/com/nick/bridge/VoiceService.kt', 'utf8');
+
+  assert.ok(
+    !/stopService\(Intent\(this, VoiceService::class\.java\)\)/.test(talk),
+    'Live mode must not stop the service that hears the wake word',
+  );
+
+  const setLive = talk.slice(talk.indexOf('private fun setLive(on: Boolean)'));
+  const on = setLive.slice(0, setLive.indexOf('} else {'));
+  assert.match(on, /VoiceService\.start\(this\)/, 'Live starts the service instead');
+  assert.match(on, /NickPrefs\.setListening\(this, true\)/, 'and keeps the intention to listen');
+  assert.ok(
+    !/startListening\(\)/.test(on),
+    'and never opens a second microphone of its own while live',
+  );
+
+  // the buttons on that screen are remote controls, not a second owner
+  assert.match(talk, /VoiceService\.listenOnce\(this\)/, 'a press asks the service for one sentence');
+  assert.match(service, /fun listenOnce\(/, 'which the service offers');
+
+  // the screen reports the state instead of deciding it
+  assert.match(talk, /VoiceService\.state/, 'the status line reads the real state');
+  assert.match(service, /MICROPHONE_OFF/, 'and a closed microphone is a state of its own');
+});
+
+test('a genuine wake word is acknowledged immediately, locally, and never by itself', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const service = await readFile('android/app/src/main/java/com/nick/bridge/VoiceService.kt', 'utf8');
+
+  // the callback exists, is posted by the spotter, and does not wait for a server
+  assert.match(service, /WakeEars\.start\(this\) \{ onWakeWord\(\) \}/, 'the spotter calls one function');
+  const wake = service.slice(service.indexOf('private fun onWakeWord()'), service.indexOf('private fun acknowledgeNow()'));
+  assert.match(wake, /acknowledgeNow\(\)/, 'the acknowledgement happens at once');
+  assert.ok(!/AgentHttp|NickLink|http/.test(wake), 'and needs neither the network nor the backend');
+  assert.match(wake, /WakeEars\.pause\(\)/, 'the spotter releases the microphone first');
+  assert.match(wake, /main\.postDelayed\(/, 'then the command recogniser is armed a moment later');
+  assert.ok(wake.includes('listen()'), 'and it is the command recogniser that is armed');
+
+  // the sentence the person asked for, in their language
+  assert.match(service, /"te" -> "చెప్పండి, వింటున్నాను\."/, 'Telugu acknowledgement');
+  assert.match(service, /Wake\.acknowledging\(/, 'and its latency is measured');
+
+  // Nick must not answer his own voice: one transcript of the acknowledgement is dropped
+  assert.match(service, /private fun isOwnAcknowledgement\(/, 'there is a self-echo filter');
+  const results = service.slice(
+    service.indexOf('override fun onResults(results: Bundle?)'),
+    service.indexOf('override fun onError(error: Int)'),
+  );
+  assert.match(results, /isOwnAcknowledgement\(text\)/, 'and it runs before anything is executed');
+
+  // one wake, one conversation
+  const ears = await readFile('android/app/src/main/java/com/nick/bridge/WakeEars.kt', 'utf8');
+  assert.match(ears, /lastDetection/, 'a duplicate detection is debounced');
+  assert.match(ears, /duplicate detection ignored/, 'and named in the trace');
+});
+
+test('a wake-word capture that fails recovers instead of going quiet', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const ears = await readFile('android/app/src/main/java/com/nick/bridge/WakeEars.kt', 'utf8');
+
+  assert.match(ears, /while \(running\.get\(\)\) \{[\s\S]{0,400}val mic = open\(\)/, 'the microphone is reopened in a loop');
+  assert.match(ears, /reopening the microphone/, 'and a failed capture says so');
+  assert.match(ears, /RECORDSTATE_RECORDING/, 'a microphone that is not recording is not "listening"');
+  assert.match(ears, /Wake\.frame\(\)/, 'every frame is counted, so silence is measurable');
+  assert.match(ears, /"nik"/, 'the grammar also accepts the way "Nick" is usually recognised');
+});
+
+test('Android 17: a refused background start is reported, never pretended', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const service = await readFile('android/app/src/main/java/com/nick/bridge/VoiceService.kt', 'utf8');
+  const restart = await readFile('android/app/src/main/java/com/nick/bridge/VoiceRestart.kt', 'utf8');
+
+  assert.match(service, /fun start\(ctx: Context\): Boolean/, 'starting can fail, and says so');
+  assert.match(service, /NickPrefs\.setListening\(ctx, false\)/, 'a refusal clears the intention');
+  const create = service.slice(service.indexOf('override fun onCreate()'), service.indexOf('override fun onDestroy()'));
+  assert.match(create, /val foreground = runCatching \{[\s\S]{0,200}startForeground/, 'the foreground start is guarded');
+  assert.match(create, /stopSelf\(\)[\s\S]{0,80}return/, 'and a refusal ends the service instead of lying');
+  assert.match(restart, /VoiceService\.start\(context\)/, 'the restart path goes through the same gate');
+});
+
+test('the wake word has numbers and a history, not just a mood', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const wake = await readFile('android/app/src/main/java/com/nick/bridge/Wake.kt', 'utf8');
+  const service = await readFile('android/app/src/main/java/com/nick/bridge/VoiceService.kt', 'utf8');
+  const doctor = await readFile('android/app/src/main/java/com/nick/bridge/Doctor.kt', 'utf8');
+
+  assert.match(wake, /const val TAG = "NickWake"/, 'logcat has one filter that shows the story');
+  assert.match(wake, /fun frame\(\)/, 'frames are counted');
+  assert.match(wake, /fun detected\(/, 'detections are counted');
+  assert.match(wake, /ackMs/, 'and the acknowledgement latency is measured');
+  assert.match(wake, /fun recent\(/, 'the last transitions can be read back');
+
+  assert.match(service, /Wake\.log\("state → /, 'every state change is traced');
+  assert.match(service, /Wake\.summary\(\)/, 'the notification carries the numbers');
+  assert.match(doctor, /Wake\.recent\(/, 'and diagnostics prints the history');
+  assert.ok(!/AudioRecord|ParcelFileDescriptor/.test(wake), 'no audio is stored or sent');
 });

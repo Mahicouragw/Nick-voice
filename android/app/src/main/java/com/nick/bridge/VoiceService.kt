@@ -157,13 +157,34 @@ class VoiceService : Service() {
                 service.main.post { service.beginPress() }
             } else {
                 val intent = Intent(ctx, VoiceService::class.java).setAction(ACTION_LISTEN)
-                if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent) else ctx.startService(intent)
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent) else ctx.startService(intent)
+                }.onFailure {
+                    Wake.failed("the microphone service would not start: ${it.javaClass.simpleName}")
+                }
             }
         }
 
-        fun start(ctx: Context) {
+        /**
+         * Start listening — and tell the truth if Android refuses.
+         *
+         * From Android 14 the platform refuses to start a microphone foreground service from
+         * the background (a restart after a kill, an alarm, a widget). The call *throws*, and
+         * an unhandled throw is a crash loop; a swallowed throw is worse, because the app then
+         * believes it is listening while no microphone exists. So the refusal is caught, said
+         * out loud in the trace, and the intention is cleared — the next time the person opens
+         * Nick it starts for real, from the foreground, as the platform requires.
+         */
+        fun start(ctx: Context): Boolean {
             val intent = Intent(ctx, VoiceService::class.java)
-            if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent) else ctx.startService(intent)
+            val ok = runCatching {
+                if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent) else ctx.startService(intent)
+            }.isSuccess
+            if (!ok) {
+                Wake.failed("Android refused to start listening in the background — open Nick to start it")
+                NickPrefs.setListening(ctx, false)
+            }
+            return ok
         }
 
         /**
@@ -334,6 +355,18 @@ class VoiceService : Service() {
      * makes that impossible: past it, the mouth is assumed shut and the ears reopen.
      */
     @Volatile private var speakingUntil = 0L
+
+    /**
+     * True between "the name was heard" and "the command recogniser took the microphone".
+     *
+     * The acknowledgement is spoken while the command recogniser is already arming, and the
+     * speech engine's `onDone` would otherwise re-arm a *second* recogniser on top of the
+     * first — cancelling a command the person had already started saying. One arming per wake.
+     */
+    @Volatile private var ackPending = false
+
+    /** The last time the acknowledgement was spoken — one per wake, not one per transcript. */
+    private var lastAckAt = 0L
     @Volatile private var saidLang = "en-IN"
 
     /**
@@ -471,7 +504,16 @@ class VoiceService : Service() {
         // listening before the intention was ever stored
         NickPrefs.setListening(this, true)
         base = NickPrefs.url(this)?.let { AgentHttp.base(it) }
-        startForeground(NOTIF, notification(if (NickPrefs.micMuted(this)) "Microphone off" else "Listening"))
+        val foreground = runCatching {
+            startForeground(NOTIF, notification(if (NickPrefs.micMuted(this)) "Microphone off" else "Listening"))
+        }.isSuccess
+        if (!foreground) {
+            // the platform said no: there is no microphone, so there is nothing to announce
+            Wake.failed("the microphone service was refused by Android (background start)")
+            NickPrefs.setListening(this, false)
+            stopSelf()
+            return
+        }
         main.postDelayed(heartbeat, 10 * 60_000L)
         NickLink.start(this)
 
@@ -483,7 +525,13 @@ class VoiceService : Service() {
                         speaking = true
                         speakingUntil = System.currentTimeMillis() + 15_000
                     }
-                    override fun onDone(utteranceId: String?) { speaking = false; focus(false); resume() }
+                    override fun onDone(utteranceId: String?) {
+                        speaking = false
+                        focus(false)
+                        // the wake-word acknowledgement arms its own listener; anything else
+                        // hands the microphone back the ordinary way
+                        if (!ackPending) resume()
+                    }
                     @Deprecated("the platform still calls this one")
                     override fun onError(utteranceId: String?) { speaking = false; focus(false); resume() }
                 })
@@ -579,6 +627,7 @@ class VoiceService : Service() {
      * recogniser owns it, because that is what turns speech into a command.
      */
     private fun listen() {
+        ackPending = false
         if (!keepListening || busy) return
         if (NickPrefs.micMuted(this)) {
             setState(State.MICROPHONE_OFF)
@@ -620,14 +669,78 @@ class VoiceService : Service() {
                 listenCloud()
             }
         }, 6_000)
-        WakeEars.start(this) {
-            if (!keepListening || busy || speaking) return@start
-            awakeUntil = System.currentTimeMillis() + NickPrefs.awakeMs(this)
-            setState(State.WAKE_WORD_DETECTED)
-            note("heard the wake word")
-            WakeEars.pause()
-            main.postDelayed({ listen() }, 140)
+        WakeEars.start(this) { onWakeWord() }
+    }
+
+    /**
+     * The name was heard — the one place a conversation may open.
+     *
+     * Everything about this path is deliberate:
+     *
+     *  - it runs on the main thread, posted by the spotter the instant it fires;
+     *  - it does **not** wait for the server, the network, or a model: the acknowledgement is
+     *    the phone's own speech engine, already initialised, so "Nick" is answered in well
+     *    under a second even in a tunnel;
+     *  - it is guarded against a busy run (the person can say the name while Nick works, and
+     *    the right answer is to finish the work, not to start a second conversation);
+     *  - the spotter lets go of the microphone *before* the command recogniser takes it, so
+     *    there is never a moment with two owners.
+     */
+    private fun onWakeWord() {
+        if (!keepListening) return
+        if (busy) {
+            // heard, but there is nothing to do with it: say so once, do not queue a second run
+            note("heard \"Nick\" — finishing the last one first")
+            Wake.log("wake word ignored: a run is in progress")
+            return
         }
+        // A wake during Nick's own sentence is barge-in, not a new conversation.
+        if (speaking) {
+            speaking = false
+            runCatching { tts?.stop() }
+            focus(false)
+            Wake.log("wake word during speech — interrupting")
+        }
+        awakeUntil = System.currentTimeMillis() + NickPrefs.awakeMs(this)
+        setState(State.WAKE_WORD_DETECTED)
+        note("heard \"Nick\" — listening for the command")
+        WakeEars.pause()
+        acknowledgeNow()
+        // the command recogniser takes the microphone 200 ms later: the abstract "tap" of the
+        // acknowledgement, and time for the speech engine to be on its way out of the speaker
+        main.postDelayed({
+            // deliberately *not* gated on `speaking`: the command recogniser may run while the
+            // short acknowledgement finishes, which is what makes a command said immediately
+            // after the name land instead of being clipped
+            if (keepListening && !busy) listen()
+        }, 200)
+    }
+
+    /**
+     * "చెప్పండి, వింటున్నాను." — immediately, locally, every time.
+     *
+     * No HTTP, no backend, no model: the person said the name, and the confirmation that they
+     * were heard is not something to be fetched. If Nick's voice is muted the state and the
+     * notification still change, so silence is a chosen setting rather than a failure.
+     */
+    private fun acknowledgeNow() {
+        // the spotter acknowledges the word, and then the transcript of that word arrives:
+        // two acknowledgements for one "Nick" is a stutter, and this is the seam
+        if (System.currentTimeMillis() - lastAckAt < 3_000) {
+            setState(State.ACTIVATION_RESPONSE)
+            return
+        }
+        lastAckAt = System.currentTimeMillis()
+        val line = acknowledgement()
+        if (!NickPrefs.speakAck(this)) {
+            Wake.log("acknowledgement muted in Settings")
+            setState(State.ACTIVATION_RESPONSE)
+            return
+        }
+        Wake.acknowledging(line)
+        ackPending = true
+        setState(State.ACTIVATION_RESPONSE)
+        speak(line, Voice.remembered(this) ?: Voice.speechTag(this, line))
     }
 
     private fun listenCloud() {
@@ -706,6 +819,8 @@ class VoiceService : Service() {
                 State.MICROPHONE_OFF -> "Microphone off"
             },
         )
+        // every transition, timestamped, for the panel and for logcat
+        Wake.log("state → ${next.name.lowercase()}")
         diag = "${next.name.lowercase()} · $diag".take(120)
         if (NickPrefs.localEars(this) && WakeEars.installed(this)) {
             stats = (if (WakeEars.ready) "on-device · ${WakeEars.diag}" else "on-device · loading") +
@@ -964,6 +1079,20 @@ class VoiceService : Service() {
                 resume()
                 return
             }
+            /**
+             * Nick must never answer himself.
+             *
+             * The acknowledgement is spoken in the same room as the microphone, so the
+             * recogniser can return it as if the person had said it — and then Nick replies to
+             * his own "చెప్పండి, వింటున్నాను" and the conversation dies in a loop. Anything
+             * that is (nearly) the acknowledgement, and nothing else, is dropped.
+             */
+            if (isOwnAcknowledgement(text)) {
+                Wake.log("ignored my own acknowledgement")
+                resume()
+                return
+            }
+            Wake.transcript(text)
             if (Voice.choice(this@VoiceService) == Voice.Choice.AUTO) {
                 val heard = Voice.detect(text)
                 if (heard != "en-IN") {
@@ -1169,18 +1298,31 @@ class VoiceService : Service() {
      * One name buys a short window of follow-ups — "నిక్, యూట్యూబ్ తెరువు" then "పాట వేయి" —
      * and nothing more. Outside it, a sentence has to begin with the name.
      */
+    /** Does this transcript match the sentence Nick himself just said? */
+    private fun isOwnAcknowledgement(text: String): Boolean {
+        val t = text.lowercase(Locale.ROOT).replace(Regex("[\\p{P}\\s]+"), " ").trim()
+        if (t.length > 40) return false
+        val mine = acknowledgement().lowercase(Locale.ROOT).replace(Regex("[\\p{P}\\s]+"), " ").trim()
+        if (t == mine) return true
+        // the recogniser drops or mangles a word: two thirds of the words is the same sentence
+        val words = mine.split(" ").filter { it.length > 1 }
+        if (words.isEmpty()) return false
+        val hit = words.count { t.contains(it) }
+        return hit >= 2 || (words.size == 1 && hit == 1)
+    }
+
     private fun awakeWindowOpen(): Boolean =
         !NickPrefs.wakeRequired(this) || System.currentTimeMillis() < awakeUntil
 
     private fun acknowledgement(): String = when (Voice.remembered(this)?.substringBefore('-')) {
-        "te" -> "చెప్పండి"
-        "hi" -> "हाँ, बोलिए"
-        "ta" -> "சொல்லுங்க"
-        "kn" -> "ಹೇಳಿ"
-        "ml" -> "പറയൂ"
-        "bn" -> "বলুন"
-        "ur" -> "بولئیے"
-        else -> "Yes?"
+        "te" -> "చెప్పండి, వింటున్నాను."
+        "hi" -> "हाँ, सुन रहा हूँ।"
+        "ta" -> "சொல்லுங்க, கேட்கிறேன்."
+        "kn" -> "ಹೇಳಿ, ಕೇಳುತ್ತಿದ್ದೇನೆ."
+        "ml" -> "പറയൂ, കേൾക്കുന്നു."
+        "bn" -> "বলুন, শুনছি।"
+        "ur" -> "بولیے، سن رہا ہوں۔"
+        else -> "Yes, I am listening."
     }
 
     /** "I heard you, the server is waking up" — in the language of the conversation. */
@@ -1264,6 +1406,7 @@ class VoiceService : Service() {
         }
         busy = true
         busyUntil = System.currentTimeMillis() + 90_000
+        Wake.capturing()
         setState(State.COMMAND_PROCESSING)
         // the one sound in the app: a soft tink that the request was taken (no device tones)
         if (NickPrefs.beepStart(this)) Sounds.start()
@@ -1545,8 +1688,19 @@ class VoiceService : Service() {
         return builder
             .setContentTitle("Nick is listening")
             .setContentText(text)
-            // one line of evidence under the mood, readable from any app
-            .setSubText(if (stats.startsWith("no attempts")) "waiting for the first try" else stats)
+            /**
+             * One line of evidence under the state, readable from any app.
+             *
+             * This is what settles "it says Listening but nothing happens": pull the shade down
+             * while standing in Instagram and it says how many frames the microphone has
+             * delivered, how many times the name has fired, and how long the acknowledgement
+             * took. A number that does not move is a microphone that is not open — visible
+             * without opening Nick's screen or a laptop.
+             */
+            .setSubText(
+                if (stats.startsWith("no attempts")) Wake.summary() + " · " + stats
+                else "${Wake.summary()} · $stats",
+            )
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
             .setContentIntent(open)

@@ -59,6 +59,13 @@ class RestartReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (!NickPrefs.listening(context)) return
         if (VoiceService.running) return
+        /**
+         * A restart from an alarm is a background start, and Android 14+ may refuse a
+         * microphone foreground service started that way. [VoiceService.start] catches the
+         * refusal, records it and clears the intention, so the app never sits claiming to
+         * listen with no microphone. Nothing is retried in a loop: a loop of refused starts is
+         * a battery drain and a lie at the same time.
+         */
         VoiceService.start(context)
     }
 }

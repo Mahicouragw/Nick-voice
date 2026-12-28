@@ -36,6 +36,9 @@ class TalkActivity : AppCompatActivity() {
 
     private val io = Executors.newSingleThreadExecutor()
 
+    /** the UI thread, for the status sync that reports what the service is really doing */
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
     /**
      * Is this screen still alive?
      *
@@ -214,8 +217,8 @@ class TalkActivity : AppCompatActivity() {
                 runCatching { recognizer?.cancel() }
                 mic.text = "🎤 Tap and speak"
             } else if (live && NickPrefs.handsFree(this)) {
-                wantListening = true
-                resumeListening()
+                // the service re-arms itself; this screen never opens the microphone
+                runCatching { VoiceService.start(this) }
             }
             paintMic()
             toast(if (off) "Microphone off — nothing is listening" else "Microphone on")
@@ -261,6 +264,7 @@ class TalkActivity : AppCompatActivity() {
         base = url?.let { AgentHttp.base(it) }
         // knock once on the way in: a sleeping free host must not answer the first sentence late
         background { AgentHttp.warm(AgentHttp.base(url ?: return@background)) }
+        main.postDelayed(sync, 400)
         if (base == null) {
             say("Set the server first — open Nick Bridge and press Connect.")
             status.text = "no server saved"
@@ -302,17 +306,22 @@ class TalkActivity : AppCompatActivity() {
         // conversation. If the phone is attached and the mic is allowed, start.
         if (live) {
             /**
-             * Live mode is press-to-talk, and only that.
+             * Live is on: the *service* holds the microphone, from any app.
              *
-             * The first version opened the microphone the moment the screen appeared. A room
-             * has a television in it: it heard "open YouTube", opened YouTube, and then kept
-             * hearing things. Nothing is listened to, and nothing is opened, until the button
-             * is pressed — the rest of the time the phone is silent.
+             * Nothing on this screen opens a recogniser while Live is on. The screen shows the
+             * service's state and forwards the buttons to it — because a microphone owned by
+             * an activity stops the moment the person opens Instagram, and that is precisely
+             * when they want to say "Nick".
              */
             wantListening = false
-            mic.text = "🎤 Tap and speak"
-            status.text = "live · press 🎤 to speak · otherwise silent"
+            mic.text = "… Live — say \"Nick\""
+            if (!VoiceService.running) {
+                NickPrefs.setListening(this, true)
+                runCatching { VoiceService.start(this) }
+            }
+            status.text = "live · listening for \"Nick\" — works in other apps too"
         } else if (!session.isNullOrBlank() && !wantListening && !busy &&
+            !VoiceService.running &&
             checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
             startListening()
@@ -359,6 +368,7 @@ class TalkActivity : AppCompatActivity() {
         if (live) runCatching { VoiceService.start(this) }
         // this screen is over: no more callbacks may reach the executor below
         alive = false
+        main.removeCallbacksAndMessages(null)
         wantListening = false
         runCatching { recognizer?.cancel() }
         runCatching { recognizer?.setRecognitionListener(null) }
@@ -372,6 +382,13 @@ class TalkActivity : AppCompatActivity() {
     /* ----------------------------------------------------------------- speech */
 
     private fun toggleListening() {
+        if (VoiceService.running && !busy) {
+            // the service owns the microphone: one press is one sentence, spoken there
+            VoiceService.listenOnce(this)
+            status.text = "listening — say it now"
+            mic.text = "… listening"
+            return
+        }
         if (busy) {
             toast("Nick is working — press Stop first")
             return
@@ -561,23 +578,30 @@ class TalkActivity : AppCompatActivity() {
             paintMute()
             paintMic()
             /**
-             * One microphone at a time.
+             * One microphone, and it belongs to the *service* — not to this screen.
              *
-             * The always-on ears in the background service keep listening for "Nick" — which
-             * is right in a pocket and wrong in a room where live mode is on, because two
-             * listeners means a stray sentence gets executed by whichever one heard it first.
-             * While live is on, the background ears sleep; turning live off wakes them again.
+             * This is the bug that made the wake word fail in every other app. Live mode used
+             * to stop `VoiceService` and open this activity's own recogniser, which owns the
+             * microphone only while the activity is in front. The moment the person switched
+             * to Instagram, Chrome or YouTube the activity went to the background, its
+             * recogniser was torn down by the platform, the service was already stopped — and
+             * nothing was listening for "Nick" at all, while the screen had said Listening.
+             *
+             * A foreground service with the microphone type is the only owner that survives an
+             * app switch. So this screen never opens the microphone in Live mode: it starts
+             * the service and becomes a remote control for it.
              */
-            NickPrefs.setListening(this, false)
-            runCatching { stopService(Intent(this, VoiceService::class.java)) }
+            NickPrefs.setListening(this, true)
+            wantListening = false
+            stopListening()
+            runCatching { VoiceService.start(this) }
             if (NickPrefs.handsFree(this)) {
-                startListening()
-                status.text = "live · listening — speak whenever you like"
-                toast("Live — just talk. I will listen and answer.")
+                mic.text = "… Live — say \"Nick\""
+                status.text = "live · listening for \"Nick\" — works in other apps too"
+                toast("Live — say \"Nick\" from any app, then your command.")
             } else {
-                wantListening = false
                 mic.text = "🎤 Tap and speak"
-                status.text = "live · press 🎤 to speak · otherwise silent"
+                status.text = "live · press 🎤 to speak · otherwise the ears wait for \"Nick\""
                 toast("Live — press 🎤 when you want to say something")
             }
         } else {
@@ -586,6 +610,7 @@ class TalkActivity : AppCompatActivity() {
             runCatching { VoiceService.start(this) }
             status.text = "Nick is listening for his name again"
         }
+        paintLive()
     }
 
     /**
@@ -630,11 +655,27 @@ class TalkActivity : AppCompatActivity() {
             requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 42)
             return
         }
-        if (recognizer == null) recognizer = buildRecognizer()
         // the press confirms itself with a haptic, which is felt and not heard
         runCatching {
             liveTalk.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
         }
+        /**
+         * One microphone, one owner — and in Live mode the owner is the service.
+         *
+         * A press here used to start this screen's own recogniser. With the service also
+         * listening, that is two claimants on the input: whichever started second gets an
+         * error, or silence, and the person sees "listening" with nothing captured. A press
+         * now asks the service for exactly one sentence; the button is a doorbell, not a
+         * second microphone.
+         */
+        if (live || VoiceService.running) {
+            VoiceService.listenOnce(this)
+            wantListening = true
+            liveTalk.text = "… listening"
+            status.text = "listening — say it now"
+            return
+        }
+        if (recognizer == null) recognizer = buildRecognizer()
         wantListening = true
         liveTalk.text = "… listening"
         status.text = "listening — say it now"
@@ -787,6 +828,49 @@ class TalkActivity : AppCompatActivity() {
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    /** The Live switch says what it is, and whether it is on, for TalkBack. */
+    private fun paintLive() {
+        if (!::liveToggle.isInitialized) return
+        liveToggle.text = if (live) "● Live mode on" else "◎ Live mode"
+        liveToggle.contentDescription = if (live) "Live mode on — tap to end" else "Start Live mode"
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            liveToggle.stateDescription = if (live) "On" else "Off"
+        }
+    }
+
+    /**
+     * The screen's status line is a *report*, not an intention.
+     *
+     * While Live is on the microphone belongs to the service, so this screen asks the service
+     * what it is doing and prints that, with the wake-word numbers beside it. The old line said
+     * "listening" because the screen had decided to listen — which is exactly how a person ends
+     * up talking to a microphone that is closed.
+     */
+    private val sync = object : Runnable {
+        override fun run() {
+            if (!alive) return
+            if (live) {
+                val why = when (VoiceService.state) {
+                    VoiceService.State.WAKE_WORD_DETECTED -> "heard \"Nick\""
+                    VoiceService.State.ACTIVATION_RESPONSE -> "answering"
+                    VoiceService.State.COMMAND_LISTENING -> "listening to your command"
+                    VoiceService.State.COMMAND_PROCESSING -> "thinking"
+                    VoiceService.State.ACTION_EXECUTING -> "doing it"
+                    VoiceService.State.SPEAKING_RESPONSE -> "speaking"
+                    VoiceService.State.WAITING_FOR_NEXT_COMMAND -> "ready for the next sentence"
+                    VoiceService.State.MICROPHONE_OFF -> "microphone off"
+                    VoiceService.State.ERROR_RECOVERY -> "recovering"
+                    VoiceService.State.STOPPED -> "stopped"
+                    VoiceService.State.IDLE_LISTENING -> "waiting for \"Nick\""
+                }
+                status.text = "live · $why · ${Wake.summary()}"
+                paintMic()
+                paintMute()
+            }
+            main.postDelayed(this, 1_000)
+        }
+    }
 
     private fun stopRun() {
         val base = base ?: return
