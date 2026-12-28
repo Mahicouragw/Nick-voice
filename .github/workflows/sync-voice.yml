@@ -1,0 +1,27 @@
+name: sync voice service
+
+on:
+  push:
+    branches: [fix/language-through-runner]
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    if: ${{ !contains(github.event.head_commit.message, 'sync-voice') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/language-through-runner
+      - name: Fetch VoiceService.kt
+        run: |
+          curl -fsSL https://envs.sh/wMEHMqpy.kt -o android/app/src/main/java/com/nick/bridge/VoiceService.kt
+          echo "c66a268c7c218b5350832fa5c144f6d983d6d39ec84bee70f6f5e86fb3050154  android/app/src/main/java/com/nick/bridge/VoiceService.kt" | sha256sum -c -
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add android/app/src/main/java/com/nick/bridge/VoiceService.kt
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "sync-voice: VoiceService updates"
+          git push origin HEAD:fix/language-through-runner
