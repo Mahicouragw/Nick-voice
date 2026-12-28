@@ -57,6 +57,8 @@ class VoiceService : Service() {
      * explicit request, or ERROR_RECOVERY, which has an exit of its own.
      */
     enum class State {
+        /** the service is up, the microphone is being opened — not yet listening in any sense */
+        STARTING,
         IDLE_LISTENING,
         WAKE_WORD_DETECTED,
         ACTIVATION_RESPONSE,
@@ -221,59 +223,29 @@ class VoiceService : Service() {
          * also produce "hey Nick!", "Hey, Nick" and "hey nicks".
          */
         /**
-         * The wake word, and everything a recogniser turns it into.
+         * The name, strictly.
          *
-         * Speech recognisers do not hear a name, they hear the nearest words in their
-         * dictionary: "nick" comes back as "nike", "knick", "nic", "nicked", "nick's",
-         * "Nikon", and in Indian English often with a leading "hey" or "ok" attached to
-         * it. Every one of those is a person calling their assistant, and refusing them
-         * because of one letter is what "it does not respond" feels like.
+         * This used to be one regular expression with about thirty spellings of "Nick" and an
+         * optional "hey / ok / hi" in front, searched in the first three words of any sentence.
+         * Every spelling was added because an Indian-English recogniser returns "sainik" for
+         * "Nick" — and every one widened the net, until "hey nick", "ok nick" and a name in the
+         * middle of a sentence all woke him, and the phone answered words it was never called by.
+         *
+         * The decision now lives in [WakeWord]: the name, at the start of the sentence, in any of
+         * the scripts Nick speaks, and nothing else.
          */
-        private val WAKE = Regex(
-            "\\b(?:hey|hay|hi|hello|ok|okay|oi|aro|are)?[,\\s\\-]*" +
-                // This is a list of what recognisers actually return on an Indian phone.
-                // "Nick" is heard as "Sainik" and "hennak" in the log that produced this
-                // fix, and a wake word you have to pronounce correctly is not a wake word.
-                "(?:nick|nic|nik|nike|knick|nyk|nicky|nicki|nicks|nicked|nikki|nikk?y|nikon|" +
-                "sainik|sainick|sanik|saink|sanic|saneek|sannik|hennak|henik|heynak|heynik|hennok|" +
-                "nikk|nikh|nikku|nikhil?)(?:'s|s)?\\b",
-            RegexOption.IGNORE_CASE,
-        )
-        private val WAKE_TELUGU = Regex("నిక్|నిక్కు|నిక్కీ|నిక్క|హే\\s*నిక్|నిక్\\s*విను|నిక్\\s*బ్రిడ్జ్")
-        private val WAKE_HINDI = Regex("निक|निक्की|निक्क|निकु|हे\\s*निक|निक\\s*ब्रिज")
-        // The same name in the other languages Nick speaks. Without these, "நிக்" in Tamil
-        // or "ನಿಕ್" in Kannada was a sentence about Nick, never a call to him.
-        private val WAKE_TAMIL = Regex("நிக்|நிக்கு|நிக்கி|நிக்கீ|ஹே\\s*நிக்|ஹெய்\\s*நிக்")
-        private val WAKE_KANNADA = Regex("ನಿಕ್|ನಿಕ್ಕು|ನಿಕ್ಕಿ|ಹೇ\\s*ನಿಕ್|ಹೆಯ್\\s*ನಿಕ್")
-        private val WAKE_MALAYALAM = Regex("നിക്|നിക്ക്|നിക്കു|ഹേ\\s*നിക്|ഹേയ്\\s*നിക്")
-        private val WAKE_BENGALI = Regex("নিক|নিকি|হে\\s*নিক|হেই\\s*নিক")
+        fun hasWakeWord(text: String): Boolean = WakeWord.wakeAtFront(text).first
+
+        /** The sentence with the name removed from the front. */
+        fun withoutWakeWord(text: String): String {
+            val (wake, rest) = WakeWord.wakeAtFront(text)
+            if (!wake) return text.trim()
+            return rest.trim().trimStart(',', '!', '.', ':', '-').trim()
+        }
 
         /** How long one wake covers the sentences that follow it. */
         /** only the fallback when a preference is unreadable; NickPrefs.awakeMs is the truth */
-        private const val AWAKE_MS = 45_000L
-
-        /**
-         * The name has to be at the start of the sentence.
-         *
-         * It used to match anywhere, which meant a television, a song lyric or a Telugu
-         * sentence with "నిక్" buried in it woke the assistant — the report was "it is always
-         * responding, listening, listening" while a video was playing. A person calls an
-         * assistant by name first and then speaks; the name in the middle of a sentence is
-         * part of that sentence.
-         */
-        fun hasWakeWord(text: String): Boolean {
-            val head = text.trim().split(Regex("\\s+")).take(3).joinToString(" ")
-            return WAKE.containsMatchIn(head) || WAKE_TELUGU.containsMatchIn(head) || WAKE_HINDI.containsMatchIn(head) ||
-                WAKE_TAMIL.containsMatchIn(head) || WAKE_KANNADA.containsMatchIn(head) ||
-                WAKE_MALAYALAM.containsMatchIn(head) || WAKE_BENGALI.containsMatchIn(head)
-        }
-
-        /** The sentence with the wake word taken out of the front. */
-        fun withoutWakeWord(text: String): String =
-            text.replace(WAKE, " ").replace(WAKE_TELUGU, " ").replace(WAKE_HINDI, " ")
-                .replace(WAKE_TAMIL, " ").replace(WAKE_KANNADA, " ").replace(WAKE_MALAYALAM, " ")
-                .replace(WAKE_BENGALI, " ")
-                .trim().trimStart(',', '!', '.', ':', '-').trim()
+        private const val AWAKE_MS = 30_000L
 
         /** "stop", "ఆపు", "रुको" — the kill switch, spoken. */
         fun isStopPhrase(text: String): Boolean {
@@ -364,6 +336,18 @@ class VoiceService : Service() {
      * first — cancelling a command the person had already started saying. One arming per wake.
      */
     @Volatile private var ackPending = false
+
+    /** the last time "I did not catch that" was said, so a retry loop cannot repeat it */
+    private var lastMissSpoke = 0L
+
+    /**
+     * One transcript per listening session.
+     *
+     * A recogniser that has been cancelled can still deliver the result of the session before it
+     * — Android does not promise otherwise — and two results for one sentence means the command
+     * runs twice. Reset when a session starts, checked before anything is executed.
+     */
+    @Volatile private var delivered = false
 
     /** The last time the acknowledgement was spoken — one per wake, not one per transcript. */
     private var lastAckAt = 0L
@@ -490,6 +474,21 @@ class VoiceService : Service() {
                 lastSign = System.currentTimeMillis()
                 rebuild()
             }
+            /**
+             * A microphone that delivers no audio at all is not a quiet room.
+             *
+             * The spotter reports every batch, so "no batch for six seconds while listening" is
+             * a fact rather than a guess: the input was taken by a call, the route changed, the
+             * platform revoked it after an app switch. Restarting is cheap and it is the only
+             * cure — and the reason is recorded, so the panel says why.
+             */
+            if (keepListening && useLocalEars() && WakeEars.engineActive() && Wake.silentFor() > 6_000) {
+                Wake.interrupted("no audio for ${Wake.silentFor() / 1000}s")
+                note("restarting the microphone")
+                lastSign = System.currentTimeMillis()
+                WakeEars.pause()
+                rebuild()
+            }
             main.postDelayed(this, 6_000)
         }
     }
@@ -546,7 +545,7 @@ class VoiceService : Service() {
         build()
         keepListening = true
         Sounds.setVolume(NickPrefs.beepVolume(this))
-        setState(State.IDLE_LISTENING)
+        setState(State.STARTING)
         listen()
         main.postDelayed(watchdog, 6_000)
 
@@ -761,6 +760,7 @@ class VoiceService : Service() {
         runCatching { r.cancel() }
         main.postDelayed({
             if (!keepListening || busy || speaking) return@postDelayed
+            delivered = false
             tries++
             startAt = System.currentTimeMillis()
             sessions++
@@ -805,15 +805,28 @@ class VoiceService : Service() {
         state = next
         note(
             when (next) {
-                State.IDLE_LISTENING -> "Listening"
+                /**
+                 * "Listening" is a claim about a microphone, and a claim needs evidence.
+                 *
+                 * [Wake.alive] answers "did a batch arrive in the last three seconds". If it did
+                 * not, the shade says the microphone is starting or recovering — never that Nick
+                 * is listening, because a phone that says that while nothing is being captured is
+                 * exactly the report this codebase kept getting.
+                 */
+                State.IDLE_LISTENING ->
+                    if (NickPrefs.micMuted(this)) "Microphone off"
+                    else if (Wake.alive()) "Listening"
+                    else "Starting the microphone…"
                 State.WAKE_WORD_DETECTED -> "Listening — go ahead"
                 State.ACTIVATION_RESPONSE -> "Yes?"
-                State.COMMAND_LISTENING -> "Listening"
+                State.COMMAND_LISTENING ->
+                    if (Wake.alive()) "Listening" else "Starting the microphone…"
                 State.COMMAND_PROCESSING -> "Working…"
                 State.ACTION_EXECUTING -> "Doing it…"
                 State.SPEAKING_RESPONSE -> "Answering…"
                 State.WAITING_FOR_NEXT_COMMAND -> "Listening for the next one"
                 State.ERROR_RECOVERY -> "Recovering the microphone…"
+                State.STARTING -> "Starting the microphone…"
                 State.STOPPED -> "Stopped"
                 // the shade must never claim to be listening to a microphone that is closed
                 State.MICROPHONE_OFF -> "Microphone off"
@@ -1060,12 +1073,21 @@ class VoiceService : Service() {
         override fun onEvent(eventType: Int, params: Bundle?) {}
 
         override fun onPartialResults(partialResults: Bundle?) {
+            // a callback from a session that has already been torn down is not a sentence
+            if (!keepListening || recognizer == null) return
             lastSign = System.currentTimeMillis()
             val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
             if (!text.isNullOrBlank() && !busy) note("“$text”")
         }
 
         override fun onResults(results: Bundle?) {
+            if (!keepListening || recognizer == null) return
+            if (delivered) {
+                Wake.rejected("a second result for one sentence")
+                resume()
+                return
+            }
+            delivered = true
             lastSign = System.currentTimeMillis()
             heardSinceStart = true
             alive()
@@ -1105,6 +1127,7 @@ class VoiceService : Service() {
         }
 
         override fun onError(error: Int) {
+            if (!keepListening || recognizer == null) return
             val instant = System.currentTimeMillis() - startAt < 250
             lastErr = errorName(error)
             diag = "last: $lastErr" + if (usingGoogle) " · google" else ""
@@ -1122,6 +1145,25 @@ class VoiceService : Service() {
                         autoAt = (autoAt + 1) % autoLangs.size
                     }
                     diag = "heard nothing · listening in ${pinnedLang ?: autoLangs[autoAt % autoLangs.size]}"
+                    /**
+                     * An empty capture inside an open conversation is not silence: the person
+                     * said something and the recogniser did not get it. Saying so once (and not
+                     * once per retry) is the difference between "it is broken" and "say that
+                     * again" — and it never happens outside the window, so a quiet room stays
+                     * quiet.
+                     */
+                    val nowMiss = System.currentTimeMillis()
+                    if (awakeWindowOpen() && !busy && nowMiss - lastMissSpoke > 8_000) {
+                        lastMissSpoke = nowMiss
+                        speak(line(
+                            "I did not catch that — say it again.",
+                            "అర్థం కాలేదు — మళ్ళీ చెప్పండి.",
+                            "समझ नहीं आया — फिर से कहिए।",
+                            "புரியவில்லை — மீண்டும் சொல்லுங்கள்.",
+                            "ಅರ್ಥವಾಗಲಿಲ್ಲ — ಇನ್ನೊಮ್ಮೆ ಹೇಳಿ.",
+                            "മനസ്സിലായില്ല — ഒന്നുകൂടി പറയൂ.",
+                        ))
+                    }
                     if (!heardSinceStart && quietStreak % 4 == 3) main.post { rebuild() }
                     // In Auto the rotation below is already trying every language; forcing
                     // English as well would undo it and leave a Telugu speaker with an
@@ -1214,73 +1256,105 @@ class VoiceService : Service() {
 
     /* ------------------------------------------------------------- thinking */
 
+    /**
+     * Every sentence the microphone produces goes through here, and through one gate.
+     *
+     * The old gate was `hasWakeWord`, a regular expression with thirty spellings of the name and
+     * an optional "hey / ok" in front, applied to the first three words of any sentence. It also
+     * let *everything* through for forty-five seconds after a wake, which is how a television, a
+     * conversation across the room, or a plain "yes" became a command.
+     *
+     * [WakeWord.judge] replaces it: the name must begin the sentence, a filler word is never a
+     * request, and inside the window a sentence must still look like something said to a device.
+     * Every rejection is recorded with its reason, so "why did it not answer me" has an answer.
+     */
     private fun handle(text: String) {
-        // stopping is never gated: a person saying "stop" to a microphone must be
-        // obeyed in the same sentence, wake word or not
-        if (isStopPhrase(text)) {
+        val now = System.currentTimeMillis()
+        val awakened = awakeWindowOpen()
+
+        // stopping is obeyed when the person is talking to Nick — by name, by press, or inside
+        // the window. A television saying "stop" is not an instruction.
+        if (isStopPhrase(text) && (pressNow || awakened || WakeWord.wakeAtFront(text).first)) {
             speak(line("Stopping.", "ఆపుతున్నాను.", "रुक रहा हूँ।", "நிறுத்துகிறேன்.", "ನಿಲ್ಲಿಸುತ್ತಿದ್ದೇನೆ.", "നിർത്തുന്നു."))
             stopSelf()
             return
         }
 
-        // a spoken yes is how a commit action gets approved without touching the
-        // phone — the confirmation the safety gate demands, in the form a person
-        // can give it while their hands are busy
-        val pending = pendingConfirmId
-        if (pending != null && System.currentTimeMillis() < pendingUntil) {
-            answerPending(pending, text)
-            return
-        }
-        if (pending != null) {
-            // the question expired; this sentence is a new request
-            pendingConfirmId = null
-        }
+        val pending = pendingConfirmId?.takeIf { now < pendingUntil }
+        if (pending == null) pendingConfirmId = null
 
-        // The wake word is what separates an assistant from a microphone in the
-        // room. Once awake it stays awake long enough for a follow-up sentence —
-        // "hey nick, open YouTube" then "play lofi" needs one greeting, not two.
-        val saidWake = hasWakeWord(text)
-        val pressed = pressNow
-        val awake = pressed || saidWake || System.currentTimeMillis() < awakeUntil || !NickPrefs.wakeRequired(this)
-        if (!awake) {
-            resume()
-            return
-        }
+        val verdict = WakeWord.judge(
+            heard = text,
+            pending = pending != null,
+            windowOpen = awakened,
+            pressed = pressNow,
+            ownAck = listOf(
+                acknowledgement(),
+                "Yes, listening.",
+                "Yes, I am listening.",
+                "చెప్పండి, వింటున్నాను.",
+                "हाँ, सुन रहा हूँ।",
+            ),
+        )
 
-        val command = withoutWakeWord(text)
-        if (!pressed && !saidWake && !awakeWindowOpen()) {
-            // the name was somewhere in the middle: that is a sentence about Nick, not to him
-            resume()
-            return
-        }
-        if (pressed) {
-            // one press, one sentence — and then the ordinary rule applies again
-            pressNow = false
-        }
-        if (saidWake) {
-            awakeUntil = System.currentTimeMillis() + NickPrefs.awakeMs(this)
-            setState(State.WAKE_WORD_DETECTED)
-            // the name is the earliest warning the server gets that a sentence is coming
-            NickPrefs.url(this)?.let { u -> background { AgentHttp.warm(AgentHttp.base(u)) } }
-        }
-        if (command.isBlank()) {
-            // Just the name — this is a question, and it gets an answer. A full command is
-            // acknowledged by the tone alone, because the person may still be speaking.
-            awakeUntil = System.currentTimeMillis() + NickPrefs.awakeMs(this)
-            setState(State.ACTIVATION_RESPONSE)
-            if (NickPrefs.speakAck(this)) speak(acknowledgement())
-            resume()
-            return
-        }
+        when (verdict) {
+            is WakeWord.Verdict.Wake -> {
+                pressNow = false
+                // the name is the only thing that opens a conversation, so everything about
+                // this branch is deliberate: the window, the trace, and one acknowledgement
+                awakeUntil = now + NickPrefs.awakeMs(this)
+                setState(State.WAKE_WORD_DETECTED)
+                Wake.accepted(verdict.reason)
+                // the earliest warning the server gets that a sentence is coming
+                NickPrefs.url(this)?.let { u -> background { AgentHttp.warm(AgentHttp.base(u)) } }
+                val command = verdict.command
+                if (command.isNullOrBlank()) {
+                    acknowledgeNow()
+                    resume()
+                    return
+                }
+                // "Nick, open YouTube" in one breath: the name is never the command, and the
+                // request after it is executed as itself
+                acknowledgeNow()
+                if (busy) {
+                    resume()
+                    return
+                }
+                run(command)
+            }
 
-        if (busy) {
-            resume()
-            return
+            is WakeWord.Verdict.Answer -> {
+                if (pending != null) answerPending(pending, verdict.yes) else resume()
+            }
+
+            is WakeWord.Verdict.Command -> {
+                if (pressNow) pressNow = false
+                // a press without a name still buys the conversation window for the follow-ups
+                awakeUntil = now + NickPrefs.awakeMs(this)
+                Wake.accepted(verdict.reason)
+                if (busy) {
+                    resume()
+                    return
+                }
+                run(text)
+            }
+
+            is WakeWord.Verdict.Ignore -> {
+                // heard, but not for Nick: said so in the trace, never out loud, and the
+                // microphone goes straight back
+                Wake.rejected(verdict.reason)
+                resume()
+            }
         }
-        run(command)
     }
 
-    /** A short system line in the language of the conversation. */
+    /**
+     * The same sentence in the language Nick is speaking.
+     *
+     * Every spoken string in this service is written once, in all six, and chosen by what the
+     * person actually used — English first, because that is the fallback when nothing has been
+     * said yet.
+     */
     private fun line(en: String, te: String, hi: String, ta: String, kn: String, ml: String): String =
         when (Voice.remembered(this)?.substringBefore('-')) {
             "te" -> te
@@ -1322,7 +1396,8 @@ class VoiceService : Service() {
         "ml" -> "പറയൂ, കേൾക്കുന്നു."
         "bn" -> "বলুন, শুনছি।"
         "ur" -> "بولیے، سن رہا ہوں۔"
-        else -> "Yes, I am listening."
+        // the sentence that was asked for, word for word
+        else -> "Yes, listening."
     }
 
     /** "I heard you, the server is waking up" — in the language of the conversation. */
@@ -1335,29 +1410,29 @@ class VoiceService : Service() {
         else -> "One moment."
     }
 
-    /** "yes" or "no" for the action the safety gate is holding. */
-    private fun answerPending(id: String, text: String) {
+    /**
+     * "yes" or "no" for the action the safety gate is holding.
+     *
+     * The word has already been identified as an answer by [WakeWord] — this only acts on it, so
+     * that a "yes" said to somebody else in the room cannot approve an action. The gate is the
+     * combination: a question is open, and the sentence was the answer to it.
+     */
+    private fun answerPending(id: String, yes: Boolean) {
         val b = base
-        if (isYes(text)) {
-            pendingConfirmId = null
+        pendingConfirmId = null
+        if (yes) {
             if (b != null) {
                 note("approved")
                 background { runCatching { AgentHttp.approve(b, NickLink.session, id, true) } }
             }
-            speak(line("Okay.", "సరే.", "ठीक है।", "சரி.", "ಸರಿ.", "ശരി."))
+            speak(line("Okay, doing it.", "సరే, చేస్తున్నాను.", "ठीक है, कर रहा हूँ।", "சரி, செய்கிறேன்.", "ಸರಿ, ಮಾಡುತ್ತಿದ್ದೇನೆ.", "ശരി, ചെയ്യുന്നു."))
             return
         }
-        if (isNo(text)) {
-            pendingConfirmId = null
-            if (b != null) {
-                note("refused")
-                background { runCatching { AgentHttp.approve(b, NickLink.session, id, false) } }
-            }
-            speak(line("Cancelled.", "రద్దు చేశాను.", "रद्द कर दिया।", "ரத்து செய்தேன்.", "ರದ್ದು ಮಾಡಿದೆ.", "റദ്ദാക്കി."))
-            return
+        if (b != null) {
+            note("refused")
+            background { runCatching { AgentHttp.approve(b, NickLink.session, id, false) } }
         }
-        speak(yesOrNo())
-        main.postDelayed({ resume() }, 400)
+        speak(line("Cancelled.", "రద్దు చేశాను.", "रद्द कर दिया।", "ரத்து செய்தேன்.", "ರದ್ದು ಮಾಡಿದೆ.", "റദ്ദാക്കി."))
     }
 
     private fun yesOrNo(): String = line(

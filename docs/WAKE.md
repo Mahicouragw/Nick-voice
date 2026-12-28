@@ -31,17 +31,71 @@ in the user's mouth. There are two open, offline families that can:
 The search is restricted to the sounds of the name:
 
 ```kotlin
-["nick", "nike", "nicky", "[unk]"]
+["nick", "[unk]"]
 ```
 
-* `nike` is in the grammar because that is what an Indian-English recogniser returns for
-  "Nick" — the same mishearing that produced `Sainik` from Google's engine.
+* **One word.** `nike`, `nicky`, `nik`, `nikki`, `hey nick`, `ok nick` were removed in 0.3.40.
+  The user's instruction is exact: only "Nick" activates, and "hey nick" / "ok nick" / "nik" /
+  "nike" are *not* accepted. A grammar entry is a word the decoder is allowed to hear, so the
+  only way to promise that is a grammar of one. The refusal is deliberate, not a regression.
 * `[unk]` is not optional. Without it, any speech outside the grammar wedges Vosk's search
   and the recogniser stops answering — the classic "it worked, then went deaf".
 
-With a three-word vocabulary the search space is a few dozen states instead of tens of
-thousands: it costs a fraction of a core, it rejects a television instead of transcribing
-it, and it needs no network at all.
+With a one-word vocabulary the search space is a few dozen states instead of tens of thousands:
+it costs a fraction of a core, it rejects a television instead of transcribing it, and it needs
+no network at all.
+
+## What changed in 0.3.40: the root cause of "it answers Yes, Okay, Hello"
+
+Two defects, both in the *matcher*, not in the engine:
+
+1. **The net was thirty words wide.** `VoiceService.hasWakeWord` was a regular expression
+   containing `nick|nic|nik|nike|knick|nicky|nikki|nikon|sainik|hennak|nikhil…` with an
+   **optional** `hey|hay|hi|hello|ok|okay` prefix, matched against the first three words of any
+   sentence. Every one of those spellings existed to forgive a recogniser, and each one made it
+   easier for ordinary speech to count as his name.
+2. **The window executed everything.** For 45 seconds after a wake (or a reply) every transcript
+   was treated as a command. A television, a conversation across the room, or the word "yes"
+   inside that window went to the phone as an instruction. `wakeRequired` defaults to true, so
+   this window — not a setting — was the leak.
+
+The fix is one decision function, `WakeWord.judge` in Kotlin and `shared/wake.ts` on the server
+(the tested copy; `tests/agent.test.ts` exercises it case by case):
+
+| heard | verdict | why |
+|---|---|---|
+| `Nick` | **wake** | the name, alone → one acknowledgement, then command capture |
+| `Nick, open YouTube` | **wake + command** | the name is not the command; the rest is executed once |
+| `open YouTube` (window open) | **command** | a follow-up needs no second name |
+| `Yes` / `Okay` / `Hello` / `Thanks` | **ignore** | a filler word is never a wake and never a request |
+| `he said open the door` (window open) | **ignore** | television dialogue is not addressed to Nick |
+| `Hey Nick`, `OK Nick`, `Nik`, `Nike` | **ignore** | refused by instruction; recorded with the reason |
+| `Yes, listening.` | **ignore** | Nick's own acknowledgement |
+| `yes` / `no` while a question is open | **answer** | answered, never executed |
+
+Rules: the name must be the **first** token (or the same name in Telugu/Hindi/Tamil/Kannada/
+Malayalam/Bengali script); a filler word is never a command; inside the window a sentence needs a
+verb, a question, or at least three non-filler words; the conversation window is 30 s.
+
+### Exact matching with an acoustic engine — the honest limitation
+
+Vosk is not an exact string matcher; it is an acoustic model with a grammar. Four gates make
+"Nick only" enforceable in practice:
+
+1. **grammar of one** — the decoder may return `nick` or `[unk]`, nothing else;
+2. **final results only** — a partial hypothesis is traced, never obeyed (partials were how a
+   half-decoded syllable fired the wake word);
+3. **confidence** — `setWords(true)` and `conf ≥ 0.80` on a single-word result;
+4. **loudness** — the batch's RMS must exceed 0.02 of full scale, so a fan, a hum or a distant
+   room cannot be the name.
+
+Residual risk stated plainly: a clear, loud "nike"/"nik" *spoken* by a person in the room is
+still acoustically close to "nick" and Vosk may return `nick` with high confidence. No offline
+grammar engine can separate two near-homophones; a purpose-trained trigger model (openWakeWord
+with a `nick` model, or Porcupine with a `.ppn`) is the only real answer, and both need either a
+training run or a paid AccessKey — neither is available here, and no key may be invented. The
+native-script spellings of the name are only reachable through the cloud recogniser path, because
+the on-device grammar is the English word.
 
 ## Why this fixes "Nick Nick Nick does nothing"
 
@@ -112,9 +166,10 @@ path kept underneath it as the fallback until the new engine has been heard on t
 ## Lifecycle after this build
 
 ```
-IDLE_WAKE_LISTENING (on-device spotter owns the mic)
+STARTING (service up, microphone opening)
+   → IDLE_LISTENING (on-device spotter owns the mic)
    → WAKE_WORD_DETECTED (spotter stops, window opens)
-   → ACTIVATION_RESPONSE (bare name only: one word, "Yes?" / "చెప్పండి" / "हाँ, बोलिए")
+   → ACTIVATION_RESPONSE ("Yes, listening." / "చెప్పండి, వింటున్నాను." — once per wake)
    → COMMAND_LISTENING → COMMAND_PROCESSING → ACTION_EXECUTING
    → SPEAKING_RESPONSE → WAITING_FOR_NEXT_COMMAND → … → IDLE_WAKE_LISTENING
                                               ↘ ERROR_RECOVERY → re-arm
@@ -190,3 +245,71 @@ console from the owner's account. No key exists in this repository and none may 
 Vosk keyword spotting is the engine that works with no key, no account, no network and no
 quota, and it hears any word rather than one pre-trained phrase. If an AccessKey is supplied
 later, `WakeEars` is the single seam to swap: one `start()`, one callback.
+
+---
+
+## 0.3.40: the sequence, the state machine, and the microphone
+
+### The conversation, in order
+
+```
+person: "Nick"
+  → WakeEars final result, one word, conf ≥ 0.80, room loud enough
+  → VoiceService.onWakeWord()  →  WAKE_WORD_DETECTED  →  Wake.accepted("the name, alone")
+  → 1.5 s duplicate guard (one detection, not two)
+  → acknowledgeNow()  →  ACTIVATION_RESPONSE  →  "Yes, listening."   (local TTS, no network)
+  → 3 s lastAckAt guard, so the transcript of that word cannot acknowledge twice
+  → 200 ms after speech *starts*, VoiceService.listenOnce() takes the microphone
+  → COMMAND_LISTENING  →  "open YouTube"  →  WakeWord.judge → Command
+  → COMMAND_PROCESSING → app resolved and launched by package + launcher intent
+  → SPEAKING_RESPONSE → WAITING_FOR_NEXT_COMMAND (30 s window) → IDLE_LISTENING
+```
+
+Nothing is captured before the acknowledgement starts: the spotter has released the microphone
+(`WakeEars.pause()`), and the recogniser is armed only after the acknowledgement is handed to the
+speech engine. The arming delay is 200 ms rather than a full second so the first syllable of the
+command is not lost; the ack itself is a single clause.
+
+### The state machine
+
+| state | who owns the microphone | what it must not do |
+|---|---|---|
+| `STOPPED` | nobody | show "Listening" |
+| `STARTING` | service, opening | claim to hear |
+| `IDLE_LISTENING` | `WakeEars` (`AudioRecord`) | execute a transcript |
+| `WAKE_WORD_DETECTED` | release in progress | accept a second detection |
+| `ACKNOWLEDGING` / `ACTIVATION_RESPONSE` | TTS | capture its own voice |
+| `COMMAND_LISTENING` | the recogniser | run the wake word as a command |
+| `COMMAND_PROCESSING` | none | start a second run |
+| `ACTION_EXECUTING` | none | restart the spotter mid-action |
+| `SPEAKING_RESPONSE` | TTS | listen to itself |
+| `WAITING_FOR_NEXT_COMMAND` | the recogniser | outlive the 30 s window |
+| `RECOVERING` / `ERROR_RECOVERY` | spotter | lie about the reason |
+| `MICROPHONE_OFF` | nobody | anything with the mic |
+
+Guards that make duplicates unreachable: `lastDetection` (2 s, `WakeEars`), `lastAckAt` (3 s),
+`delivered` (one transcript per listening session), `busy` (one command at a time), stale-callback
+checks (`if (!keepListening || recognizer == null) return`) on `onResults`/`onError`/
+`onPartialResults`.
+
+### Battery, and the diagnostics that are allowed to cost something
+
+* The local loop does **one thing per 200 ms batch**: `acceptWaveForm`. No transcription of the
+  room, no network, no per-batch logging.
+* Rejections are **counted** every time but **logged** at most once a second or when the reason
+  changes (`Wake.rejected`). Partials are logged at most every 2 s.
+* The spotter is paused while Nick speaks and while a command executes — the two moments when
+  listening is pure waste.
+* Recovery only when it is provable: `Wake.silentFor() > 6 s` while the loop claims to be
+  running. A microphone that was opened and never delivered is caught by the same rule.
+* "Listening" in the shade and the bubble requires `Wake.alive()` — a batch within the last 3 s.
+  Otherwise the text is `Starting the microphone…`.
+
+Diagnostics (Settings → Run diagnostics, the notification sub-text, `adb logcat -s NickWake`):
+
+```
+wake: detections N · rejected N · frames N (Ns audio) · last frame Ns ago · ack Nms · restarts N · last <reason>
+```
+
+`frames` is audio batches, so `frames × 0.2` is how much audio the engine processed — the honest
+cost figure for the loop.

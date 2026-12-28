@@ -168,6 +168,7 @@ class BubbleService : Service() {
         val view = bubble ?: return
         val (face, colour) = when (VoiceService.state) {
             VoiceService.State.IDLE_LISTENING,
+            VoiceService.State.STARTING,
             VoiceService.State.COMMAND_LISTENING,
             VoiceService.State.WAKE_WORD_DETECTED -> "…" to "#1f2937"
             VoiceService.State.COMMAND_PROCESSING,

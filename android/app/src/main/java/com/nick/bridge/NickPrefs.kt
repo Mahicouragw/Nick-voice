@@ -158,7 +158,7 @@ object NickPrefs {
             // 45s by default — the same number shared/limits.ts publishes for the phone.
             // Long enough for "open Instagram" then "tap Reels" without the name again,
             // short enough that a room talking to itself is not being transcribed.
-            .getLong("awake_ms", 45_000L)
+            .getLong("awake_ms", 30_000L)
             .coerceIn(10_000L, 300_000L)
 
     /**

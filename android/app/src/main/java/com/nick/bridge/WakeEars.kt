@@ -66,8 +66,31 @@ object WakeEars {
      * recogniser returns for "Nick". `[unk]` is mandatory in Vosk's grammar mode: without
      * it any non-grammar audio wedges the search and the recogniser stops answering.
      */
-    private val GRAMMAR =
-        """["nick", "hey nick", "ok nick", "nike", "nicky", "nik", "nikki", "[unk]"]"""
+    /**
+     * One word, and "unknown".
+     *
+     * The grammar used to carry "hey nick", "ok nick", "nike", "nikki" and "nik" as well, and
+     * that is a *description of the net that caught the wrong things*: a grammar-constrained
+     * decoder must return one of its entries, so every extra spelling was another word the
+     * engine was allowed to hear in the room. The user asked for one wake phrase, exactly, and a
+     * grammar of one is the only way an acoustic engine can agree to that. "nike"/"nik" are no
+     * longer options, so the recogniser can no longer produce them, so they can no longer wake
+     * him.
+     */
+    private val GRAMMAR = """["nick", "[unk]"]"""
+
+    /**
+     * How sure the engine has to be, and how loud the room had to be.
+     *
+     * A short grammar makes a decision on every utterance, including a television's; `conf` is
+     * the model's own estimate for the word it chose, and a quiet chunk is a fan, a distant
+     * conversation or a hum. Both are cheap and both remove a whole class of false wakes: the
+     * "yes" and "okay" reports were the decoder choosing its one word for a sound it could not
+     * match.
+     */
+    private const val MIN_CONFIDENCE = 0.80
+    private const val MIN_PEAK = 0.02   // of full scale: a spoken word in the same room
+    private const val MAX_PARTIAL_LOG_MS = 2_000L
 
     /** The last time the word fired here: one "Nick" is one conversation, not two. */
     private var lastDetection = 0L
@@ -156,6 +179,9 @@ object WakeEars {
         }, "nick-wake-load").start()
     }
 
+    /** Is the capture loop holding the microphone right now? */
+    fun engineActive(): Boolean = running.get()
+
     /**
      * Let go of the microphone. Called before the recogniser takes it, before Nick speaks,
      * and whenever a command is being carried out.
@@ -224,6 +250,10 @@ object WakeEars {
                     backoff = 250L
                     val buffer = ShortArray(CHUNK)
                     var quiet = 0
+                    /** the loudest batch since the last final result, as a fraction of full scale */
+                    var peak = 0.0
+                    var lastPartial = ""
+                    var lastPartialAt = 0L
                     while (running.get()) {
                         val n = mic.read(buffer, 0, buffer.size)
                         if (n <= 0) {
@@ -237,35 +267,81 @@ object WakeEars {
                         }
                         quiet = 0
                         Wake.frame()
+                        // loudness of this batch, as a fraction of full scale: a word in the
+                        // room is louder than a fan, and silence can never be the name
+                        peak = maxOf(peak, rms(buffer, n))
                         val r = recognizer
-                        val said = try {
-                            if (r!!.acceptWaveForm(buffer, n)) JSONObject(r.result).optString("text", "")
-                            else JSONObject(r.partialResult).optString("partial", "")
+                        var final = ""
+                        var partial = ""
+                        try {
+                            if (r!!.acceptWaveForm(buffer, n)) {
+                                final = r.result
+                            } else {
+                                partial = JSONObject(r.partialResult).optString("partial", "")
+                            }
                         } catch (err: Throwable) {
                             diag = "spotter: ${err.message}"
                             Wake.failed("spotter: ${err.message}")
-                            ""
                         }
-                        if (said.isNotBlank()) {
-                            heard = said.take(60)
-                            Wake.heard(said)
-                            if (VoiceService.hasWakeWord(said)) {
+
+                        /** Partials are for the trace only: a half-decoded word is not a wake. */
+                        if (partial.isNotBlank() && final.isEmpty()) {
+                            val now = System.currentTimeMillis()
+                            if (partial != lastPartial && now - lastPartialAt > MAX_PARTIAL_LOG_MS) {
+                                lastPartial = partial
+                                lastPartialAt = now
+                                heard = partial.take(60)
+                                Wake.log("partial: \"${partial.take(40)}\"")
+                            }
+                        }
+
+                        if (final.isNotEmpty()) {
+                            /**
+                             * A final result is the engine committing to a word — and this is
+                             * where a strict wake word is possible at all. Three conditions,
+                             * all required: the utterance is exactly one word, that word is
+                             * "nick" with the right spelling, the model is sure of it, and the
+                             * room was loud enough for somebody to have spoken.
+                             *
+                             * Partial results used to fire the wake word as soon as a syllable
+                             * looked close, which is why "yes" and background noise could wake
+                             * him: the decoder had not finished deciding.
+                             */
+                            val (word, conf) = firstWord(final)
+                            val loud = peak >= MIN_PEAK
+                            val exact = word.equals("nick", ignoreCase = true)
+                            val sure = conf >= MIN_CONFIDENCE
+                            val sounding = final.contains("\"text\"")
+                            peak = 0.0
+                            if (sounding && exact && sure && loud) {
+                                heard = word
+                                Wake.heard(final.take(60))
                                 /**
                                  * A wake word heard twice in one second is one word. Without
                                  * this, a single "Nick" opened two conversations and the second
                                  * one captured Nick's own acknowledgement as the command.
                                  */
                                 val now = System.currentTimeMillis()
-                                if (now - lastDetection < 1_500) {
+                                if (now - lastDetection < 2_000) {
                                     Wake.log("duplicate detection ignored")
                                 } else {
                                     lastDetection = now
                                     running.set(false)
-                                    diag = "heard: \"$heard\""
-                                    Wake.detected(said)
+                                    diag = "heard: \"$heard\" (${"%.2f".format(conf)})"
+                                    Wake.detected("$word ${"%.2f".format(conf)}")
                                     main.post { onWake?.invoke() }
                                     return@Thread
                                 }
+                            } else {
+                                // heard, decided against: counted, with the reason
+                                val why = when {
+                                    !sounding -> "no word in the result"
+                                    !exact -> "heard \"${word.take(24)}\""
+                                    !sure -> "unsure (${"%.2f".format(conf)} < $MIN_CONFIDENCE)"
+                                    else -> "too quiet in the room"
+                                }
+                                Wake.rejected(why)
+                                diag = "rejected: $why"
                             }
                         }
                     }
@@ -291,10 +367,39 @@ object WakeEars {
         t.start()
     }
 
+    /** Root mean square of one batch, 0..1. Cheap: one pass, no allocation. */
+    private fun rms(samples: ShortArray, count: Int): Double {
+        if (count <= 0) return 0.0
+        var sum = 0.0
+        var i = 0
+        while (i < count) {
+            val v = samples[i].toDouble() / 32768.0
+            sum += v * v
+            i++
+        }
+        return kotlin.math.sqrt(sum / count)
+    }
+
+    /**
+     * The first word of a final result and the model's confidence in it.
+     *
+     * Vosk with `setWords(true)` answers `{"result":[{"conf":0.97,"word":"nick",…}]}`. The
+     * confidence is the only honest signal available for "did you mean it", and a result with
+     * more than one word is a sentence, not a name.
+     */
+    private fun firstWord(json: String): Pair<String, Double> = runCatching {
+        val result = JSONObject(json).optJSONArray("result") ?: return@runCatching "" to 0.0
+        if (result.length() != 1) return@runCatching "" to 0.0
+        val item = result.getJSONObject(0)
+        item.optString("word", "").trim() to item.optDouble("conf", 0.0)
+    }.getOrDefault("" to 0.0)
+
     /** Grammar mode, with a plain recogniser as the fallback if the model refuses it. */
     private fun build(m: Model): Recognizer = try {
         Recognizer(m, RATE.toFloat(), GRAMMAR).apply {
-            setWords(false)
+            // the confidence of the chosen word is the difference between "it heard something"
+            // and "it heard the name"
+            setWords(true)
             setPartialWords(false)
         }
     } catch (err: Throwable) {

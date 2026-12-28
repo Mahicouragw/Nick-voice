@@ -51,6 +51,23 @@ object Wake {
     /** why the last capture ended, in words a person can act on */
     @Volatile var lastError = "none"
         private set
+    /** audio batches the engine refused as "not the name" */
+    @Volatile var rejections = 0
+        private set
+    /** the last reason a batch was refused */
+    @Volatile var lastReject = "none"
+        private set
+    /** when the last audio batch arrived — the proof the microphone is alive *now* */
+    @Volatile var lastFrameAt = 0L
+        private set
+    /** how many times the capture loop had to reopen the microphone */
+    @Volatile var restarts = 0
+        private set
+    /** the last time the input was interrupted, and why */
+    @Volatile var lastInterruption = "none"
+        private set
+
+    private var lastRejectLoggedAt = 0L
 
     private var captureStartedAt = 0L
     private var detectedAt = 0L
@@ -68,6 +85,8 @@ object Wake {
     fun opening(source: String) {
         frames = 0
         firstFrameMs = -1
+        // nothing has arrived from *this* opening yet, so nothing may claim to be listening
+        lastFrameAt = 0
         captureStartedAt = System.currentTimeMillis()
         log("opening the microphone ($source)")
     }
@@ -75,10 +94,39 @@ object Wake {
     /** Audio is actually arriving — the difference between a service and a listener. */
     fun frame() {
         frames += 1
+        lastFrameAt = System.currentTimeMillis()
         if (frames == 1L && captureStartedAt > 0) {
-            firstFrameMs = System.currentTimeMillis() - captureStartedAt
+            firstFrameMs = lastFrameAt - captureStartedAt
             log("first audio frame after ${firstFrameMs}ms")
         }
+    }
+
+    /** The name was heard and accepted. */
+    fun accepted(why: String) = log("accepted: $why")
+
+    /**
+     * Something was heard and refused.
+     *
+     * Counted every time, logged at most once a second or when the reason changes: an engine
+     * listening to a room produces a rejection for every cough, and a log line per cough is how
+     * a diagnostics screen becomes unreadable and a phone spends its battery writing strings.
+     */
+    fun rejected(why: String) {
+        rejections += 1
+        val changed = why != lastReject
+        lastReject = why
+        val now = System.currentTimeMillis()
+        if (changed || now - lastRejectLoggedAt > 1_000) {
+            lastRejectLoggedAt = now
+            log("rejected: $why")
+        }
+    }
+
+    /** A capture that had to be reopened, with the reason. */
+    fun interrupted(why: String) {
+        restarts += 1
+        lastInterruption = why.take(120)
+        log("microphone interrupted: ${why.take(120)} — reopening")
     }
 
     /** The engine produced words, whether or not they were the wake word. */
@@ -119,18 +167,48 @@ object Wake {
         }
     }
 
-    /** One line for the diagnostics panel: the numbers, not the mood. */
-    fun summary(): String =
-        "wake: detections $detections · frames $frames · first frame ${if (firstFrameMs < 0) "—" else "${firstFrameMs}ms"}" +
-            " · ack ${if (ackMs < 0) "—" else "${ackMs}ms"} · last error $lastError"
+    /**
+     * One line for the diagnostics panel: the numbers, not the mood.
+     *
+     * `frames` is audio batches (200 ms each), `age` is how long ago the last batch arrived —
+     * the two together are the only honest answer to "is the microphone alive right now".
+     */
+    fun summary(): String {
+        val age = if (lastFrameAt == 0L) "never" else "${(System.currentTimeMillis() - lastFrameAt) / 1000}s ago"
+        val audioSeconds = frames * 0.2
+        return "wake: detections $detections · rejected $rejections · frames $frames (${"%.0f".format(audioSeconds)}s audio)" +
+            " · last frame $age · ack ${if (ackMs < 0) "—" else "${ackMs}ms"} · restarts $restarts" +
+            (if (lastInterruption == "none") "" else " (last: $lastInterruption)") +
+            " · last ${if (lastError == "none") lastReject else lastError}"
+    }
 
-    /** Is the microphone demonstrably hearing? Used by the notification and the panel. */
-    fun alive(): Boolean = frames > 0
+    /**
+     * Is the microphone demonstrably hearing *now*?
+     *
+     * A batch arrives every 200 ms, so three seconds of silence is not a quiet room — it is a
+     * microphone that has been taken away. The notification and the panel both ask this before
+     * they are allowed to say "Listening".
+     */
+    fun alive(): Boolean = lastFrameAt > 0 && System.currentTimeMillis() - lastFrameAt < 3_000
+
+    /**
+     * Milliseconds since audio last arrived, counted from the microphone opening if none has.
+     *
+     * [alive] answers "is it hearing now"; this answers "for how long has it not", which is what
+     * a recovery needs: a microphone that was opened and never delivered is as dead as one that
+     * stopped, and it is the case the old watchdog could not see at all.
+     */
+    fun silentFor(): Long {
+        val base = if (lastFrameAt > 0) lastFrameAt else captureStartedAt
+        if (base == 0L) return 0
+        return System.currentTimeMillis() - base
+    }
 
     fun reset() {
         frames = 0
         firstFrameMs = -1
         ackMs = -1
         detectedAt = 0
+        lastFrameAt = 0
     }
 }
