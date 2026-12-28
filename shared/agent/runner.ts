@@ -15,6 +15,7 @@ import { hashScreen } from '../device/simulator.ts';
 import { describeAction, screenDigest } from '../text.ts';
 import { DEFAULT_SAFETY, gate, type SafetyConfig } from './safety.ts';
 import type { PlanContext, Planner } from './planner.ts';
+import type { Lang } from '../lang.ts';
 
 export interface ToolResult {
   note: string;
@@ -45,6 +46,8 @@ export interface RunnerOptions {
   instructions?: string;
   /** the session transcript, so follow-ups resolve "it" and "that" */
   conversation?: import('./planner.ts').Turn[];
+  /** the language the conversation is in, kept by the server across turns */
+  lang?: Lang | null;
   tools?: ToolRunner;
   safety?: SafetyConfig;
   onEvent?: (e: AgentEvent) => void;
@@ -175,6 +178,7 @@ export class AgentRunner {
     const instructions = (this.o.instructions ?? '').trim();
     const ctxBase: Omit<PlanContext, 'screen'> = {
       goal,
+      lang: this.o.lang ?? null,
       conversation: this.o.conversation ?? [],
       history: this.audit,
       memory: instructions ? [`USER PREFERENCES: ${instructions}`, ...(this.o.memory ?? [])] : this.o.memory ?? [],
