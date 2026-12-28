@@ -67,6 +67,8 @@ class VoiceService : Service() {
         WAITING_FOR_NEXT_COMMAND,
         ERROR_RECOVERY,
         STOPPED,
+        /** the microphone is switched off from the Live controls — never shown as listening */
+        MICROPHONE_OFF,
     }
 
     companion object {
@@ -88,6 +90,30 @@ class VoiceService : Service() {
 
         /** the live service, so the phone can poke it without restarting it */
         @Volatile private var instance: VoiceService? = null
+
+        /**
+         * "Stop Nick" — stop the voice, not the conversation.
+         *
+         * The button exists to silence an answer that is already being spoken. It must not
+         * send a command, must not stop listening, and must not end the session: muting the
+         * mouth is the one thing it is for.
+         */
+        fun silence() {
+            val service = instance ?: return
+            service.main.post { service.hush() }
+        }
+
+        /** Microphone off / on from the Live controls. Takes effect immediately. */
+        fun setMicMuted(ctx: Context, on: Boolean) {
+            NickPrefs.setMicMuted(ctx, on)
+            instance?.main?.post { instance?.applyMicMute() }
+        }
+
+        /** Nick's voice off / on. The ears are untouched by design. */
+        fun setVoiceMuted(ctx: Context, on: Boolean) {
+            NickPrefs.setVoiceMuted(ctx, on)
+            if (on) silence()
+        }
 
         /**
          * "Listen again" — from somewhere else.
@@ -257,6 +283,23 @@ class VoiceService : Service() {
     }
     private val main = Handler(Looper.getMainLooper())
 
+    /**
+     * Keep the server awake while Nick is listening.
+     *
+     * A free host sleeps after a quarter of an hour and takes the better part of a minute to
+     * wake; that minute lands on the *first sentence* somebody says, which is why it feels
+     * like the assistant is slow rather than the hosting. One two-byte request every ten
+     * minutes — only while the microphone is open — keeps it warm, and a heartbeat that fails
+     * is not an error.
+     */
+    private val heartbeat = object : Runnable {
+        override fun run() {
+            if (!keepListening) return
+            base?.let { b -> background { AgentHttp.warm(b) } }
+            main.postDelayed(this, 10 * 60_000L)
+        }
+    }
+
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var base: String? = null
@@ -418,12 +461,13 @@ class VoiceService : Service() {
         // listening before the intention was ever stored
         NickPrefs.setListening(this, true)
         base = NickPrefs.url(this)?.let { AgentHttp.base(it) }
-        startForeground(NOTIF, notification("Listening"))
+        startForeground(NOTIF, notification(if (NickPrefs.micMuted(this)) "Microphone off" else "Listening"))
+        main.postDelayed(heartbeat, 10 * 60_000L)
         NickLink.start(this)
 
         tts = TextToSpeech(this) { code ->
             if (code == TextToSpeech.SUCCESS) {
-                applyLanguage(Locale.getDefault())
+                applyLanguage(Voice.remembered(this) ?: "en-IN")
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         speaking = true
@@ -526,6 +570,10 @@ class VoiceService : Service() {
      */
     private fun listen() {
         if (!keepListening || busy) return
+        if (NickPrefs.micMuted(this)) {
+            setState(State.MICROPHONE_OFF)
+            return
+        }
         if (useLocalEars() && !localFallback) {
             armLocal()
             return
@@ -543,7 +591,7 @@ class VoiceService : Service() {
      * recogniser starts — in that order, because two owners is how a microphone goes silent.
      */
     private fun armLocal() {
-        if (!keepListening || busy || speaking) return
+        if (!keepListening || busy || speaking || NickPrefs.micMuted(this)) return
         setState(State.IDLE_LISTENING)
         note("waiting for the wake word (on-device)")
         /**
@@ -573,7 +621,7 @@ class VoiceService : Service() {
     }
 
     private fun listenCloud() {
-        if (!keepListening || busy) return
+        if (!keepListening || busy || NickPrefs.micMuted(this)) return
         // the spotter gives the microphone back before the recogniser asks for it
         WakeEars.pause()
         val r = recognizer ?: run { build(); listenCloud(); return }
@@ -644,6 +692,8 @@ class VoiceService : Service() {
                 State.WAITING_FOR_NEXT_COMMAND -> "Listening for the next one"
                 State.ERROR_RECOVERY -> "Recovering the microphone…"
                 State.STOPPED -> "Stopped"
+                // the shade must never claim to be listening to a microphone that is closed
+                State.MICROPHONE_OFF -> "Microphone off"
             },
         )
         diag = "${next.name.lowercase()} · $diag".take(120)
@@ -655,6 +705,47 @@ class VoiceService : Service() {
 
     private fun resume() {
         main.postDelayed({ if (keepListening && !busy && !speaking) listen() }, 250 + backoff)
+    }
+
+    /**
+     * Stop speaking, right now, and keep listening.
+     *
+     * `TextToSpeech.stop()` is the only thing that ends a sentence mid-word; the state has to
+     * follow in the same breath, or the service sits in SPEAKING_RESPONSE with a microphone it
+     * will not open — the "it went quiet after I pressed stop" bug.
+     */
+    private fun hush() {
+        val was = speaking
+        speaking = false
+        speakingUntil = 0L
+        runCatching { tts?.stop() }
+        focus(false)
+        note(if (was) "stopped speaking — still listening" else "nothing to stop — still listening")
+        if (was) {
+            setState(State.WAITING_FOR_NEXT_COMMAND)
+            resume()
+        }
+    }
+
+    /**
+     * Make the microphone state true, not just displayed.
+     *
+     * Off: the recogniser is cancelled and destroyed, the on-device spotter is released, and
+     * the state says so — a phone that claims to be listening with a closed microphone is
+     * exactly the report this fixes. On: listening is re-armed at once.
+     */
+    private fun applyMicMute() {
+        if (NickPrefs.micMuted(this)) {
+            WakeEars.pause()
+            discarding()
+            setState(State.MICROPHONE_OFF)
+            note("microphone off — turn it on in Live")
+            return
+        }
+        pressNow = false
+        setState(State.IDLE_LISTENING)
+        note("microphone on")
+        rebuild()
     }
 
     /**
@@ -725,6 +816,11 @@ class VoiceService : Service() {
 
     private fun rebuild() {
         if (!keepListening) return
+        if (NickPrefs.micMuted(this)) {
+            discarding()
+            setState(State.MICROPHONE_OFF)
+            return
+        }
         discarding()
         listen()
     }
@@ -1055,10 +1151,25 @@ class VoiceService : Service() {
     private fun awakeWindowOpen(): Boolean =
         !NickPrefs.wakeRequired(this) || System.currentTimeMillis() < awakeUntil
 
-    private fun acknowledgement(): String = when (Locale.getDefault().language) {
+    private fun acknowledgement(): String = when (Voice.remembered(this)?.substringBefore('-')) {
         "te" -> "చెప్పండి"
         "hi" -> "हाँ, बोलिए"
+        "ta" -> "சொல்லுங்க"
+        "kn" -> "ಹೇಳಿ"
+        "ml" -> "പറയൂ"
+        "bn" -> "বলুন"
+        "ur" -> "بولئیے"
         else -> "Yes?"
+    }
+
+    /** "I heard you, the server is waking up" — in the language of the conversation. */
+    private fun oneMoment(): String = when (Voice.remembered(this)?.substringBefore('-')) {
+        "te" -> "ఒక్క క్షణం."
+        "hi" -> "एक पल।"
+        "ta" -> "ஒரு நிமிடம்."
+        "kn" -> "ಒಂದು ಕ್ಷಣ."
+        "ml" -> "ഒരു നിമിഷം."
+        else -> "One moment."
     }
 
     /** "yes" or "no" for the action the safety gate is holding. */
@@ -1107,6 +1218,15 @@ class VoiceService : Service() {
                 pendingGoalUntil = System.currentTimeMillis() + 60_000
                 setState(State.COMMAND_PROCESSING)
                 note("waking the server for: $goal")
+                /**
+                 * A cold host takes up to a minute, and silence for a minute is
+                 * indistinguishable from a deaf assistant — the reported complaint. One short
+                 * sentence says "I heard you, I am waking up", once per request, and never
+                 * over a person who is still speaking.
+                 */
+                main.postDelayed({
+                    if (pendingGoal != null && NickLink.session.isNullOrBlank()) speak(oneMoment())
+                }, 1_500)
             }
             NickLink.start(this)
             main.postDelayed({ retryPending() }, 1_200)
@@ -1185,7 +1305,9 @@ class VoiceService : Service() {
         when (event.optString("type")) {
             "assistant" -> {
                 val text = event.optString("text").trim()
-                if (text.isNotEmpty()) speak(text)
+                // the tag is the server's answer to "which language is this conversation in"
+                val tag = event.optString("lang").takeIf { it.isNotBlank() }
+                if (text.isNotEmpty()) speak(text, tag)
             }
 
             "confirm" -> {
@@ -1225,7 +1347,7 @@ class VoiceService : Service() {
 
     /* ------------------------------------------------------------- the mouth */
 
-    private fun speak(text: String) {
+    private fun speak(text: String, tag: String? = null) {
         val said = Voice.speakable(text)
         if (said.isEmpty()) return
         // muted is muted: the notification still shows the answer, the speaker stays off
@@ -1235,8 +1357,17 @@ class VoiceService : Service() {
         WakeEars.pause()
         // The language of the *answer*: a Telugu question answered in Telugu gets a Telugu
         // voice, and an English one gets English, in the same conversation.
-        saidLang = Voice.tagFor(this, said)
-        applyLanguage(Locale.getDefault())
+        /**
+         * The language of the answer, in one line.
+         *
+         * The server sends the tag with the sentence because it knows which language the
+         * conversation is in; without it the phone reads the letters of the reply, and the
+         * phone's own menus are never consulted. A Telugu question cannot come back in an
+         * English voice any more, because the voice is picked from the sentence.
+         */
+        saidLang = Voice.speechTag(this, said, tag)
+        Voice.remember(this, saidLang)
+        applyLanguage(saidLang)
         // ask for the audio only for as long as the answer takes: a ducked song is fine,
         // a song stopped for a whole conversation is not
         focus(true)
@@ -1289,13 +1420,22 @@ class VoiceService : Service() {
         }
     }
 
-    private fun applyLanguage(fallback: Locale) {
+    /**
+     * Set the voice for a language tag.
+     *
+     * There is no system-locale fallback, on purpose: falling back to the phone's default is
+     * how a Telugu answer was read out by an English voice. If the language is missing the
+     * request still stands — the engine uses the closest voice it has, and
+     * [Voice.remember] keeps the conversation honest for the next sentence.
+     */
+    private fun applyLanguage(tag: String) {
         val engine = tts ?: return
-        val wanted = Voice.localeFor(this, saidLang)
+        val wanted = Locale.forLanguageTag(tag)
         val available = runCatching { engine.isLanguageAvailable(wanted) }
             .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
-        val speech = if (available >= TextToSpeech.LANG_AVAILABLE) wanted else fallback
+        val speech = wanted
         runCatching { engine.language = speech }
+        if (available < TextToSpeech.LANG_AVAILABLE) note("no ${wanted.displayLanguage} voice — check Settings → Voice")
 
         /**
          * The best voice the phone already has — no key, no quota, no subscription.

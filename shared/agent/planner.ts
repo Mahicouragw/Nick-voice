@@ -15,6 +15,8 @@ import type { AuditEntry } from '../types.ts';
 import { matchRecipe, type RecipeContext } from './recipes.ts';
 import { resolveApp } from '../appmap.ts';
 import { screenDigest } from '../text.ts';
+import { notUnderstood, isLookup, smallTalk } from './chat.ts';
+import { LANG_NAME, detectLanguage, languageRule, replyLanguage, type Lang } from '../lang.ts';
 
 export type Turn = { role: 'user' | 'agent'; text: string };
 
@@ -44,6 +46,15 @@ export interface Plan {
   steps: Action[];
   source: 'recipe' | 'llm' | 'heuristic' | 'trajectory' | 'none';
   recipeId?: string;
+  /**
+   * A plan that is only the *last* resort.
+   *
+   * Opening a browser on an unanswered question is better than silence when there is no
+   * model at all — and worse than silence when there is one, because a search page for "how
+   * are you" is the reported "it opens Google instead of answering". The hybrid planner reads
+   * this flag: the model goes first, and this plan is what remains if it fails.
+   */
+  fallbackOnly?: boolean;
 }
 
 export interface Planner {
@@ -86,6 +97,17 @@ export class OfflinePlanner implements Planner {
   canRepair = false;
 
   async plan(ctx: PlanContext): Promise<Plan> {
+    /**
+     * A greeting is answered before anything is matched.
+     *
+     * Recipes are tried first for a reason — a known task must not cost a second — but a
+     * greeting is not a task, and a recipe that happened to match the word inside it (a
+     * search for "how are you" in one build) would open an app for a hello. The floor comes
+     * first, and it has no steps at all.
+     */
+    const hello = smallTalk(ctx.goal);
+    if (hello) return { say: hello, steps: [], source: 'heuristic' };
+
     const rc: RecipeContext = { media: ctx.media, screen: ctx.screen };
     const hit = matchRecipe(ctx.goal, rc);
     if (hit) return hit;
@@ -140,11 +162,24 @@ export class OfflinePlanner implements Planner {
       };
     }
 
-    if (/\b(what|how|why|who|when|explain|tell me|search|look up)\b/i.test(text)) {
+    /**
+     * A greeting is answered, not searched.
+     *
+     * "ఎలా ఉన్నావు?" used to reach the question heuristic below and open a Google search
+     * page, which is the reported "it opens Search instead of answering". Small talk is
+     * answered here, in the language it was asked in, with no steps at all. When a model is
+     * configured it still gets to answer in its own words — this is the floor under a
+     * rate-limited or offline server, not a script.
+     */
+    const chat = smallTalk(text);
+    if (chat) return { say: chat, steps: [], source: 'heuristic' };
+
+    if (isLookup(text)) {
       const q = text.replace(/^(please\s+)?(search|look up|google|tell me about)\s+/i, '').replace(/\?$/, '');
       return {
         say: `Looking that up on the web — “${q}”.`,
         source: 'heuristic',
+        fallbackOnly: true,
         steps: [
           { verb: 'tool', name: 'browse', args: { url: `https://duckduckgo.com/html/?q=${encodeURIComponent(q)}` } },
           { verb: 'open_app', app: 'com.android.chrome' },
@@ -153,18 +188,14 @@ export class OfflinePlanner implements Planner {
       };
     }
 
-    // anything phrased as a question — in English, Telugu or Hindi — is a request
-    // for information, and a browser can answer far more of those than a recipe can
-    const looksLikeQuestion =
-      /\?/.test(text) ||
-      /\b(what|why|how|who|when|where|which|tell me about|explain)\b/i.test(text) ||
-      /(ఏమిటి|ఎందుకు|ఎలా|ఎవరు|ఎప్పుడు|ఎక్కడ|చెప్పు)/.test(text) ||
-      /(क्या|क्यों|कैसे|कौन|कब|कहाँ|बताओ)/.test(text);
-    if (looksLikeQuestion) {
+    // A question that is not small talk and not a lookup gets the model's answer, and only
+    // opens a search page when there is no model at all to answer it.
+    if (/\?/.test(text) || /\b(tell me about|explain)\b/i.test(text)) {
       const q = text.replace(/^(please\s+)?(search|look up|google|tell me about)\s+/i, '').replace(/[?.]+$/, '');
       return {
-        say: 'Looking that up.',
+        say: 'One moment.',
         source: 'heuristic',
+        fallbackOnly: true,
         steps: [
           { verb: 'deep_link', url: `https://www.google.com/search?q=${encodeURIComponent(q)}` },
           { verb: 'wait', ms: 800 },
@@ -173,14 +204,9 @@ export class OfflinePlanner implements Planner {
       };
     }
 
-    // A person who was not understood needs one useful sentence, not a catalogue. The
-    // list of examples is what "help" is for — read out at the end of every failed
-    // sentence it is the thing that makes an assistant feel like a menu.
-    return {
-      say: `I didn't catch that. Say it again, or say "help" for examples.`,
-      source: 'none',
-      steps: [],
-    };
+    // A person who was not understood needs one useful sentence, in their own language,
+    // not a catalogue. The list of examples is what "help" is for.
+    return { say: notUnderstood(text), steps: [], source: 'none' };
   }
 
   async repair(): Promise<Plan | null> {
@@ -206,22 +232,10 @@ type ChatFn = (
  * Telugu question answered in English is the complaint that keeps coming back, so the answer
  * is checked against this and asked for again when it ignores it.
  */
+/** Kept for callers that only need the three languages this project started with. */
 export function scriptOf(text: string): 'te' | 'hi' | 'en' {
-  if (/[\u0C00-\u0C7F]/.test(text)) return 'te';
-  if (/[\u0900-\u097F]/.test(text)) return 'hi';
-  return 'en';
-}
-
-const SCRIPT_RANGE: Record<'te' | 'hi', RegExp> = { te: /[\u0C00-\u0C7F]/, hi: /[\u0900-\u097F]/ };
-
-const LANGUAGE_NAMES: Record<'te' | 'hi', { name: string; rule: string }> = {
-  te: { name: 'Telugu', rule: 'తెలుగు లిపిలో రాయాలి — write every sentence in Telugu script' },
-  hi: { name: 'Hindi', rule: 'हर वाक्य देवनागरी में लिखें — write every sentence in Devanagari' },
-};
-
-/** true when the sentence is actually written in that script */
-function inScript(text: string, want: 'te' | 'hi'): boolean {
-  return SCRIPT_RANGE[want].test(text);
+  const lang = detectLanguage(text);
+  return lang === 'te' || lang === 'hi' ? lang : 'en';
 }
 
 const SYSTEM = `You are Nick, an agent that controls an Android phone by looking at its screen and performing actions.
@@ -381,16 +395,8 @@ export class LlmPlanner implements Planner {
       convo,
       '',
       `GOAL: ${ctx.goal}`,
-      ...(() => {
-        const lang = scriptOf(ctx.goal);
-        if (lang === 'en') return [];
-        const { name, rule } = LANGUAGE_NAMES[lang];
-        return [
-          '',
-          `THEY ARE SPEAKING ${name.toUpperCase()}. ${rule}. Proper nouns may stay in English;`,
-          `nothing else may. An English sentence here is a wrong answer, not a style choice.`,
-        ];
-      })(),
+      '',
+      languageRule(ctx.goal, (ctx as { lang?: Lang }).lang ?? null).toUpperCase(),
       '',
       'SCREEN:',
       screenDigest(ctx.screen),
@@ -435,9 +441,9 @@ export class LlmPlanner implements Planner {
      * demand in front of it. One extra call, only when it is needed, and the answer can then
      * be spoken by a Telugu voice instead of an English one reading Telugu words.
      */
-    const want = scriptOf(ctx.goal);
-    if (want !== 'en' && plan.say.trim() && !inScript(plan.say, want)) {
-      const hard = `${text}\n\nWRONG LANGUAGE. Your "say" was English. Rewrite it in ${LANGUAGE_NAMES[want].name} script, keeping the same steps. JSON only.`;
+    const want = replyLanguage(ctx.goal, (ctx as { lang?: Lang }).lang ?? null);
+    if (want !== 'en' && plan.say.trim() && detectLanguage(plan.say) !== want) {
+      const hard = `${text}\n\nWRONG LANGUAGE. Your "say" was English. Rewrite it in ${LANG_NAME[want]}, keeping the same steps. JSON only.`;
       const retry = await this.chat(
         [
           { role: 'system', content: SYSTEM },
@@ -446,7 +452,7 @@ export class LlmPlanner implements Planner {
         { json: true },
       ).catch(() => '');
       const again = retry ? parsePlan(retry) : null;
-      if (again?.say && inScript(again.say, want)) {
+      if (again?.say && detectLanguage(again.say) === want) {
         return { ...again, steps: again.steps?.length ? again.steps : plan.steps };
       }
     }
@@ -548,6 +554,26 @@ export class HybridPlanner implements Planner {
       }
     }
     const quick = await this.recipes.plan(ctx);
+    /**
+     * A fallback plan must not pre-empt the model.
+     *
+     * The browser heuristic exists for a server with no key. When there is a model, a
+     * conversational question belongs to the model — the search page is what gets tried if
+     * the model cannot answer, not before it is even asked.
+     */
+    if (quick.fallbackOnly && this.model) {
+      try {
+        const p = await this.model.plan(ctx);
+        if (p.steps.length || p.say) {
+          this.lastSource = 'model';
+          return p;
+        }
+      } catch (err) {
+        console.error('  plan: model call failed —', (err as Error).message);
+        this.lastSource = 'fallback';
+        return quick;
+      }
+    }
     // a crisp command is answered instantly; anything else goes to the model first, so
     // that an instruction nobody wrote a recipe for is understood rather than refused
     if (quick.source === 'recipe' && quick.recipeId && FAST_PATH.has(quick.recipeId)) {

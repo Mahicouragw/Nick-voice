@@ -393,9 +393,11 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     /** The same word the service says, so the toggle can be heard before it is relied on. */
-    private fun acknowledgement(): String = when (java.util.Locale.getDefault().language) {
+    private fun acknowledgement(): String = when (Voice.remembered(this)?.substringBefore('-')) {
         "te" -> "చెప్పండి"
         "hi" -> "हाँ, बोलिए"
+        "ta" -> "சொல்லுங்க"
+        "kn" -> "ಹೇಳಿ"
         else -> "Yes?"
     }
 
