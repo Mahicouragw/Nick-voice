@@ -15,13 +15,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: fix/language-through-runner
-      - name: Fetch VoiceService.kt
+      - name: Fetch files
         run: |
           curl -fsSL https://envs.sh/wMEHMqpy.kt -o android/app/src/main/java/com/nick/bridge/VoiceService.kt
+          curl -fsSL https://envs.sh/E85eG1Nk.ts -o shared/agent/planner.ts
           echo "c66a268c7c218b5350832fa5c144f6d983d6d39ec84bee70f6f5e86fb3050154  android/app/src/main/java/com/nick/bridge/VoiceService.kt" | sha256sum -c -
+          echo "dcae3f77daf650c7842adbe8845193bcebeedd3b783a6454a861307474382bea  shared/agent/planner.ts" | sha256sum -c -
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add android/app/src/main/java/com/nick/bridge/VoiceService.kt
+          git add android/app/src/main/java/com/nick/bridge/VoiceService.kt shared/agent/planner.ts
           if git diff --cached --quiet; then exit 0; fi
-          git commit -m "sync-voice: VoiceService updates"
+          git commit -m "sync-voice: VoiceService and planner updates"
           git push origin HEAD:fix/language-through-runner
