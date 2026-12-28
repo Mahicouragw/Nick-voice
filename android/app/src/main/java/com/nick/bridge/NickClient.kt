@@ -323,16 +323,18 @@ class NickClient(
             return
         }
 
-        // Accessibility calls must run on the main thread.
+        // Accessibility calls must run on the main thread. A gesture answers later on that
+        // same thread, so the result arrives as a callback — never as a blocking wait.
         main.post {
-            val (ok, note) = service.perform(action)
-            // give the UI a beat to settle, then report what the screen looks like now
-            main.postDelayed({
-                val screen = try { service.snapshot() } catch (_: Exception) { null }
-                // only the verbs that asked to look pay for a JPEG
-                val frame = if (verb in LOOK_VERBS) ScreenCaptureService.frameDataUrl() else null
-                w.send(result(id, ok, note, screen, frame, if (frame != null) "screen" else null).toString())
-            }, 250)
+            service.perform(action) { (ok, note) ->
+                // give the UI a beat to settle, then report what the screen looks like now
+                main.postDelayed({
+                    val screen = try { service.snapshot() } catch (_: Exception) { null }
+                    // only the verbs that asked to look pay for a JPEG
+                    val frame = if (verb in LOOK_VERBS) ScreenCaptureService.frameDataUrl() else null
+                    w.send(result(id, ok, note, screen, frame, if (frame != null) "screen" else null).toString())
+                }, 250)
+            }
         }
     }
 

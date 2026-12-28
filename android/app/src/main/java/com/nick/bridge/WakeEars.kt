@@ -66,7 +66,8 @@ object WakeEars {
      * recogniser returns for "Nick". `[unk]` is mandatory in Vosk's grammar mode: without
      * it any non-grammar audio wedges the search and the recogniser stops answering.
      */
-    private val GRAMMAR = """["nick", "nike", "nicky", "[unk]"]"""
+    private val GRAMMAR =
+        """["nick", "hey nick", "ok nick", "nike", "nicky", "nik", "nikki", "[unk]"]"""
 
     @Volatile var ready = false
         private set

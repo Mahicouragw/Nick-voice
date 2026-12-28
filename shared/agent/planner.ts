@@ -23,6 +23,8 @@ export type Turn = { role: 'user' | 'agent'; text: string };
 export interface PlanContext {
   goal: string;
   screen: Screen;
+  /** the language this conversation is already in, decided by the server */
+  lang?: Lang | null;
   /** what has already been said in this session, oldest first */
   conversation?: Turn[];
   history: AuditEntry[];
@@ -105,7 +107,7 @@ export class OfflinePlanner implements Planner {
      * search for "how are you" in one build) would open an app for a hello. The floor comes
      * first, and it has no steps at all.
      */
-    const hello = smallTalk(ctx.goal);
+    const hello = smallTalk(ctx.goal, ctx.lang ?? null);
     if (hello) return { say: hello, steps: [], source: 'heuristic' };
 
     const rc: RecipeContext = { media: ctx.media, screen: ctx.screen };
@@ -171,7 +173,7 @@ export class OfflinePlanner implements Planner {
      * configured it still gets to answer in its own words — this is the floor under a
      * rate-limited or offline server, not a script.
      */
-    const chat = smallTalk(text);
+    const chat = smallTalk(text, ctx.lang ?? null);
     if (chat) return { say: chat, steps: [], source: 'heuristic' };
 
     if (isLookup(text)) {
@@ -206,7 +208,7 @@ export class OfflinePlanner implements Planner {
 
     // A person who was not understood needs one useful sentence, in their own language,
     // not a catalogue. The list of examples is what "help" is for.
-    return { say: notUnderstood(text), steps: [], source: 'none' };
+    return { say: notUnderstood(text, ctx.lang ?? null), steps: [], source: 'none' };
   }
 
   async repair(): Promise<Plan | null> {
@@ -396,7 +398,7 @@ export class LlmPlanner implements Planner {
       '',
       `GOAL: ${ctx.goal}`,
       '',
-      languageRule(ctx.goal, (ctx as { lang?: Lang }).lang ?? null).toUpperCase(),
+      languageRule(ctx.goal, ctx.lang ?? null).toUpperCase(),
       '',
       'SCREEN:',
       screenDigest(ctx.screen),
@@ -441,7 +443,7 @@ export class LlmPlanner implements Planner {
      * demand in front of it. One extra call, only when it is needed, and the answer can then
      * be spoken by a Telugu voice instead of an English one reading Telugu words.
      */
-    const want = replyLanguage(ctx.goal, (ctx as { lang?: Lang }).lang ?? null);
+    const want = replyLanguage(ctx.goal, ctx.lang ?? null);
     if (want !== 'en' && plan.say.trim() && detectLanguage(plan.say) !== want) {
       const hard = `${text}\n\nWRONG LANGUAGE. Your "say" was English. Rewrite it in ${LANG_NAME[want]}, keeping the same steps. JSON only.`;
       const retry = await this.chat(

@@ -14,8 +14,6 @@ import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONObject
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 /**
  * The hands and the eyes (structure half).
@@ -77,75 +75,89 @@ class NickAccessibilityService : AccessibilityService() {
 
     /* ---------------------------------------------------------------- verbs */
 
-    fun perform(action: JSONObject): Pair<Boolean, String> = try {
-        when (val verb = action.getString("verb")) {
-            "tap", "long_press", "select" -> {
-                val node = resolve(action.optJSONObject("target"))
-                if (node == null) false to "no control matched that target"
-                else {
-                    val ok = if (verb == "long_press") longPress(node) else tapNode(node)
-                    ok to if (ok) "tapped \"${labelOf(node)}\"" else "tap was rejected by the system"
+    /**
+     * Perform one verb, then report the result through [done] on the main thread.
+     *
+     * A gesture must be dispatched on the main thread and answers later on that same
+     * thread, so the result is a callback. The old code waited with a latch on the main
+     * thread, so the gesture could never run: every swipe and every scroll fallback froze
+     * the phone for three seconds and then reported failure.
+     */
+    fun perform(action: JSONObject, done: (Pair<Boolean, String>) -> Unit) {
+        try {
+            when (val verb = action.getString("verb")) {
+                "tap", "long_press", "select" -> {
+                    val node = resolve(action.optJSONObject("target"))
+                    if (node == null) done(false to "no control matched that target")
+                    else if (verb == "long_press") longPress(node) { ok ->
+                        done(ok to if (ok) "pressed \"${labelOf(node)}\"" else "the system did not accept the press")
+                    } else tapNode(node) { ok ->
+                        done(ok to if (ok) "tapped \"${labelOf(node)}\"" else "tap was rejected by the system")
+                    }
                 }
-            }
-            "type" -> {
-                val text = action.optString("text", "")
-                val node = resolveForText(action.optJSONObject("target"))
-                if (node == null) false to "there is no text field on this screen to type into"
-                else {
-                    val ok = setText(node, text) && took(node, text)
-                    ok to if (ok) "typed \"${text.take(40)}\" into \"${labelOf(node)}\""
-                    else "the field \"${labelOf(node)}\" did not take the text"
+                "type" -> {
+                    val text = action.optString("text", "")
+                    val node = resolveForText(action.optJSONObject("target"))
+                    if (node == null) done(false to "there is no text field on this screen to type into")
+                    else {
+                        val ok = setText(node, text) && took(node, text)
+                        done(ok to if (ok) "typed \"${text.take(40)}\" into \"${labelOf(node)}\""
+                        else "the field \"${labelOf(node)}\" did not take the text")
+                    }
                 }
-            }
-            "clear" -> {
-                val node = resolveForText(action.optJSONObject("target"))
-                if (node == null) false to "there is no text field on this screen to clear"
-                else setText(node, "") to "cleared"
-            }
-            "key" -> {
-                val code = when (action.optString("key")) {
-                    "back" -> GLOBAL_ACTION_BACK
-                    "home" -> GLOBAL_ACTION_HOME
-                    "recents" -> GLOBAL_ACTION_RECENTS
-                    else -> -1
+                "clear" -> {
+                    val node = resolveForText(action.optJSONObject("target"))
+                    if (node == null) done(false to "there is no text field on this screen to clear")
+                    else done(setText(node, "") to "cleared")
                 }
-                if (code < 0) false to "unknown key" else performGlobalAction(code) to "pressed ${action.optString("key")}"
+                "key" -> {
+                    val key = action.optString("key")
+                    if (key == "enter") done(pressEnter())
+                    else {
+                        val code = when (key) {
+                            "back" -> GLOBAL_ACTION_BACK
+                            "home" -> GLOBAL_ACTION_HOME
+                            "recents" -> GLOBAL_ACTION_RECENTS
+                            else -> -1
+                        }
+                        if (code < 0) done(false to "unknown key")
+                        else done(performGlobalAction(code) to "pressed $key")
+                    }
+                }
+                "swipe" -> {
+                    val (size, from, to) = points(action.getJSONObject("from"), action.getJSONObject("to"))
+                    swipe(from.x, from.y, to.x, to.y) { ok ->
+                        done(ok to if (ok) "swiped on $size" else "the screen did not move — this app may not accept a swipe here")
+                    }
+                }
+                "scroll" -> scroll(action.optString("direction", "down"), action.optInt("amount", 0), done)
+                "torch" -> done(torch(action.optBoolean("on", true)))
+                "volume" -> done(volume(action.optString("direction", "up")))
+                "media" -> done(media(action.optString("control", "toggle")))
+                "global" -> done(global(action.optString("name", "")))
+                "open_app" -> done(openApp(action.getString("app")))
+                // One verb for the whole Android intent vocabulary: an alarm, a timer, a
+                // settings page, a calendar entry, a navigation request. Each of these used
+                // to be a Kotlin change; now it is a recipe or a model step.
+                "intent" -> done(runIntent(action))
+                "deep_link" -> done(deepLink(action.getString("url")))
+                // A call is a commit action: the safety gate has already asked the
+                // person. ACTION_CALL with permission, ACTION_DIAL without — either
+                // way the number is on the screen and nothing is guessed.
+                "call" -> done(dial(action.optString("number", action.optString("text", ""))))
+                // A wait must not sleep the main thread: the UI would freeze and the
+                // screen would not refresh before the next snapshot.
+                "wait" -> main.postDelayed({ done(true to "waited") }, action.optLong("ms", 300).coerceIn(0, 3000))
+                // This used to answer "screen captured" without taking anything, which
+                // made the agent believe it had seen a screen it had never seen.
+                "screenshot", "look", "spotlight" ->
+                    if (ScreenCaptureService.isRunning()) done(true to "screen captured")
+                    else done(false to "screen share is off — Nick Bridge → Settings → Access → Screen share → Allow")
+                else -> done(false to "unsupported verb on device: $verb")
             }
-            "swipe" -> {
-                val f = action.getJSONObject("from")
-                val t = action.getJSONObject("to")
-                val (size, from, to) = points(f, t)
-                if (swipe(from.x, from.y, to.x, to.y)) true to "swiped on $size"
-                else false to "the screen did not move — this app may not accept a swipe here"
-            }
-            "scroll" -> scroll(action.optString("direction", "down"), action.optInt("amount", 0))
-            "torch" -> torch(action.optBoolean("on", true))
-            "volume" -> volume(action.optString("direction", "up"))
-            "media" -> media(action.optString("control", "toggle"))
-            "global" -> global(action.optString("name", ""))
-            "open_app" -> openApp(action.getString("app"))
-            // One verb for the whole Android intent vocabulary: an alarm, a timer, a
-            // settings page, a calendar entry, a navigation request. Each of these used
-            // to be a Kotlin change; now it is a recipe or a model step.
-            "intent" -> runIntent(action)
-            "deep_link" -> deepLink(action.getString("url"))
-            // A call is a commit action: the safety gate has already asked the
-            // person. ACTION_CALL with permission, ACTION_DIAL without — either
-            // way the number is on the screen and nothing is guessed.
-            "call" -> dial(action.optString("number", action.optString("text", "")))
-            "wait" -> {
-                Thread.sleep(action.optLong("ms", 300).coerceIn(0, 3000))
-                true to "waited"
-            }
-            // This used to answer "screen captured" without taking anything, which
-            // made the agent believe it had seen a screen it had never seen.
-            "screenshot", "look", "spotlight" ->
-                if (ScreenCaptureService.isRunning()) true to "screen captured"
-                else false to "screen share is off — Nick Bridge → Settings → Access → Screen share → Allow"
-            else -> false to "unsupported verb on device: $verb"
+        } catch (e: Exception) {
+            done(false to "device error: ${e.message}")
         }
-    } catch (e: Exception) {
-        false to "device error: ${e.message}"
     }
 
     /* -------------------------------------------------------------- targets */
@@ -347,18 +359,43 @@ class NickAccessibilityService : AccessibilityService() {
 
     /* -------------------------------------------------------------- gestures */
 
-    private fun tapNode(node: AccessibilityNodeInfo): Boolean {
+    private fun tapNode(node: AccessibilityNodeInfo, done: (Boolean) -> Unit) {
         if (node.isClickable) {
             val parent = generateSequence(node) { it.parent }.firstOrNull { it.isClickable } ?: node
-            if (parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            if (parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                done(true)
+                return
+            }
         }
         val r = Rect().also { node.getBoundsInScreen(it) }
-        return swipe(r.exactCenterX(), r.exactCenterY(), r.exactCenterX(), r.exactCenterY(), 60)
+        swipe(r.exactCenterX(), r.exactCenterY(), r.exactCenterX(), r.exactCenterY(), 60, done)
     }
 
-    private fun longPress(node: AccessibilityNodeInfo): Boolean {
+    private fun longPress(node: AccessibilityNodeInfo, done: (Boolean) -> Unit) {
         val r = Rect().also { node.getBoundsInScreen(it) }
-        return swipe(r.exactCenterX(), r.exactCenterY(), r.exactCenterX(), r.exactCenterY(), 700)
+        swipe(r.exactCenterX(), r.exactCenterY(), r.exactCenterX(), r.exactCenterY(), 700, done)
+    }
+
+    /**
+     * The enter key the planner asks for after typing a search.
+     *
+     * The focused field is asked to perform its IME action. If it ignores that, the
+     * screen's Search/Go button is tapped instead.
+     */
+    private fun pressEnter(): Pair<Boolean, String> {
+        val root = rootInActiveWindow
+        val field = focusedNode()?.takeIf { it.isEditable } ?: firstEditable(root)
+        if (field != null && field.performAction(AccessibilityNodeInfo.ACTION_IME_ENTER)) return true to "pressed enter"
+        if (root != null) {
+            val search = ArrayList<AccessibilityNodeInfo>()
+            collectByLabel(root, "search", "", search, 120)
+            val go = ArrayList<AccessibilityNodeInfo>()
+            collectByLabel(root, "go", "", go, 120)
+            val button = search.firstOrNull { it.isClickable }
+                ?: go.firstOrNull { it.isClickable && labelOf(it).trim().equals("go", ignoreCase = true) }
+            if (button != null && button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true to "pressed enter"
+        }
+        return false to "this field has no enter key"
     }
 
     /**
@@ -401,7 +438,8 @@ class NickAccessibilityService : AccessibilityService() {
     private fun clampX(v: Float, size: Point): Float = v.coerceIn(8f, size.x - 8f)
     private fun clampY(v: Float, size: Point): Float = v.coerceIn(8f, size.y - 8f)
 
-    private fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 260): Boolean {
+    /** Dispatch on the main thread and answer when Android says it landed or was cancelled. */
+    private fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 260, done: (Boolean) -> Unit) {
         val path = Path().apply {
             moveTo(x1, y1)
             lineTo(x2, y2)
@@ -409,17 +447,13 @@ class NickAccessibilityService : AccessibilityService() {
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
             .build()
-        val latch = CountDownLatch(1)
-        var ok = false
-        main.post {
-            ok = dispatchGesture(gesture, object : GestureResultCallback() {
-                override fun onCompleted(d: GestureDescription?) { latch.countDown() }
-                override fun onCancelled(d: GestureDescription?) { latch.countDown() }
+        val accepted = runCatching {
+            dispatchGesture(gesture, object : GestureResultCallback() {
+                override fun onCompleted(d: GestureDescription?) = done(true)
+                override fun onCancelled(d: GestureDescription?) = done(false)
             }, null)
-            if (!ok) latch.countDown()
-        }
-        latch.await(3, TimeUnit.SECONDS)
-        return ok
+        }.getOrDefault(false)
+        if (!accepted) done(false)
     }
 
     /**
@@ -430,11 +464,17 @@ class NickAccessibilityService : AccessibilityService() {
      * "swiped down" when nothing moved is worse than an honest no, because the agent
      * then believes it has seen content it has never seen.
      */
-    private fun scroll(direction: String, amount: Int): Pair<Boolean, String> {
-        val forward = direction != "up" && direction != "left"
-        findScrollable(rootInActiveWindow, 0)?.let { node ->
-            val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-            if (node.performAction(action)) return true to "scrolled $direction"
+    private fun scroll(direction: String, amount: Int, done: (Boolean, String) -> Unit) {
+        // A list's own scroll action only knows up and down. Using it for "left"/"right"
+        // scrolled a vertical feed down when the person asked for the next page.
+        if (direction == "up" || direction == "down") {
+            findScrollable(rootInActiveWindow, 0)?.let { node ->
+                val action = if (direction == "down") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                if (node.performAction(action)) {
+                    done(true, "scrolled $direction")
+                    return
+                }
+            }
         }
 
         val size = screenSize()
@@ -449,12 +489,14 @@ class NickAccessibilityService : AccessibilityService() {
             "left" -> listOf(size.x * 0.82f, size.y / 2f, size.x * 0.82f - distance, size.y / 2f)
             else -> listOf(size.x * 0.18f, size.y / 2f, size.x * 0.18f + distance, size.y / 2f)
         }
-        val ok = swipe(
+        swipe(
             clampX(x1, size), clampY(y1, size),
             clampX(x2, size), clampY(y2, size),
             300,
-        )
-        return if (ok) true to "scrolled $direction" else false to "nothing scrolled — there is nothing list-like here to move"
+        ) { ok ->
+            if (ok) done(true, "scrolled $direction")
+            else done(false, "nothing scrolled — there is nothing list-like here to move")
+        }
     }
 
     /** The first node that can scroll, wherever it sits in the tree. */

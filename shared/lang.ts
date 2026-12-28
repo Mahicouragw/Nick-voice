@@ -170,19 +170,52 @@ export function speechLanguage(text: string): Lang {
  * sentence in the new one, which is a poor way to ask for a language.
  */
 export function languageRequest(text: string): Lang | null {
-  const t = text.toLowerCase();
-  if (/\b(speak|talk|answer|reply|respond|say it)\b[^.]{0,20}\b(in|english|telugu|hindi)\b/.test(t)) {
-    if (/english/.test(t) && !/telugu|hindi/.test(t)) return 'en';
-    if (/telugu/.test(t)) return 'te';
-    if (/hindi/.test(t)) return 'hi';
-    if (/tamil/.test(t)) return 'ta';
-    if (/kannada/.test(t)) return 'kn';
-    if (/malayalam/.test(t)) return 'ml';
-  }
+  const t = String(text ?? '').toLowerCase();
+  /** "speak in <language>", for every language Nick knows, not only the first three. */
+  const names: Record<string, Lang> = {
+    english: 'en',
+    telugu: 'te',
+    hindi: 'hi',
+    tamil: 'ta',
+    kannada: 'kn',
+    malayalam: 'ml',
+    bengali: 'bn',
+    gujarati: 'gu',
+    punjabi: 'pa',
+    urdu: 'ur',
+  };
+  const m = t.match(
+    /\b(?:speak|talk|answer|reply|respond|say it|switch to|change to)\b[^.]{0,24}\b(english|telugu|hindi|tamil|kannada|malayalam|bengali|gujarati|punjabi|urdu)\b/,
+  );
+  if (m) return names[m[1]] ?? null;
+
+  // the same request written in the language itself
   if (/తెలుగులో|తెలుగు మాట్లాడ/.test(text)) return 'te';
-  if (/अंग्रेजी में|अंग्रेज़ी में/.test(text)) return 'en';
+  if (/ఇంగ్లీ?షులో|ఆంగ్లంలో|ఇంగ్లీష్\s*లో/.test(text)) return 'en';
+  if (/హిందీలో/.test(text)) return 'hi';
+  if (/తమిళంలో/.test(text)) return 'ta';
+  if (/కన్నడంలో|కన్నడలో/.test(text)) return 'kn';
+
+  if (/अंग्रेजी में|अंग्रेज़ी में|इंग्लिश में/.test(text)) return 'en';
   if (/हिंदी में|हिन्दी में/.test(text)) return 'hi';
-  if (/இங்கிலீஷ்|ஆங்கிலத்தில்/.test(text)) return 'en';
+  if (/तेलुगु में|तेलुगू में/.test(text)) return 'te';
+  if (/तमिल में/.test(text)) return 'ta';
+  if (/कन्नड़ में/.test(text)) return 'kn';
+
+  if (/இங்கிலீஷ்|இங்கிலிஷ்|ஆங்கிலத்தில்/.test(text)) return 'en';
+  if (/தமிழில்|தமிழ்ல/.test(text)) return 'ta';
+  if (/ஹிந்தியில்|இந்தியில்/.test(text)) return 'hi';
+  if (/தெலுங்கில்/.test(text)) return 'te';
+
+  if (/ಇಂಗ್ಲಿಷ್\s*ನಲ್ಲಿ|ಇಂಗ್ಲಿಷ್‌ನಲ್ಲಿ|ಆಂಗ್ಲದಲ್ಲಿ/.test(text)) return 'en';
+  if (/ಕನ್ನಡದಲ್ಲಿ/.test(text)) return 'kn';
+  if (/ಹಿಂದಿಯಲ್ಲಿ/.test(text)) return 'hi';
+
+  if (/ഇംഗ്ലീഷിൽ/.test(text)) return 'en';
+  if (/മലയാളത്തിൽ/.test(text)) return 'ml';
+  if (/ഹിന്ദിയിൽ/.test(text)) return 'hi';
+  if (/ইংরেজিতে/.test(text)) return 'en';
+  if (/বাংলায়/.test(text)) return 'bn';
   return null;
 }
 

@@ -808,6 +808,7 @@ app.post('/api/run', async (req, res) => {
     device: s.device,
     planner,
     memory: s.memory,
+    lang: heardLang,
     conversation: s.turns.map((t) => ({ role: t.role, text: t.text })).slice(-12),
     media: () => mediaOf(s),
     mode: s.settings.mode,
