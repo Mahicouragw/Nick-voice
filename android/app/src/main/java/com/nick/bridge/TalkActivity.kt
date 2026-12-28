@@ -862,7 +862,9 @@ class TalkActivity : AppCompatActivity() {
                     VoiceService.State.MICROPHONE_OFF -> "microphone off"
                     VoiceService.State.ERROR_RECOVERY -> "recovering"
                     VoiceService.State.STOPPED -> "stopped"
-                    VoiceService.State.IDLE_LISTENING -> "waiting for \"Nick\""
+                    VoiceService.State.IDLE_LISTENING ->
+                        if (Wake.alive()) "waiting for \"Nick\"" else "starting the microphone"
+                    VoiceService.State.STARTING -> "starting the microphone"
                 }
                 status.text = "live · $why · ${Wake.summary()}"
                 paintMic()

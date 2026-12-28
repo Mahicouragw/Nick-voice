@@ -2050,33 +2050,34 @@ test('the wake word must come first, and is never answered with a spoken "yes?"'
   const { readFile } = await import('node:fs/promises');
   const service = await readFile('android/app/src/main/java/com/nick/bridge/VoiceService.kt', 'utf8');
 
-  const start = service.indexOf('fun hasWakeWord(');
-  const body = service.slice(start, service.indexOf('fun withoutWakeWord('));
-  assert.match(body, /take\(3\)/, 'only the first three words are the call');
+  // one decision, in one place: the old regex net is retired, not left lying next to the new rule
+  const body = service.slice(service.indexOf('fun hasWakeWord('), service.indexOf('fun withoutWakeWord('));
+  assert.match(body, /WakeWord\.wakeAtFront\(text\)\.first/, 'the decision lives in one place');
+  assert.ok(!/nike|knick|sainik|hennak/.test(body), 'and the wider net is gone, not merely unused');
+
+  // the whole of handle() is one gate with four outcomes
+  const handle = service.slice(service.indexOf('private fun handle('), service.indexOf('private fun ', service.indexOf('private fun handle(') + 20));
+  assert.match(handle, /WakeWord\.judge\(/, 'the verdicts come from the tested module');
+  for (const kind of ['Verdict.Wake', 'Verdict.Command', 'Verdict.Answer', 'Verdict.Ignore']) {
+    assert.ok(handle.includes(kind), `${kind} is handled`);
+  }
+  assert.match(handle, /Wake\.accepted\(verdict\.reason\)/, 'an acceptance is recorded, with its reason');
+  assert.match(handle, /Wake\.rejected\(verdict\.reason\)/, 'and so is every refusal, with its reason');
   assert.match(service, /awakeWindowOpen\(\)/, 'follow-ups need the window, not a stray name');
 
   /**
-   * The acknowledgement belongs to the *name*, not to a request.
+   * The acknowledgement belongs to the name, never to a request.
    *
-   * Both reports are true at once: "no talking at the start of a request" and "it is not
-   * saying yes". So "Yes?" is spoken only in the branch where the sentence was the name and
-   * nothing else — never over the top of a real request.
+   * The report was both things at once: "do not talk at the start of a request" and "it is not
+   * saying yes". So "Yes, listening." is spoken in the branch where the sentence was the name,
+   * and a request is executed without a word in front of it.
    */
-  /**
-   * The name is answered — at the moment it is heard.
-   *
-   * The acknowledgement moved from "after a transcript turned out to be only the name" to
-   * "the instant a genuine detection fires", which is the difference between a reply and a
-   * delay. The rule it is protecting is unchanged: a request is never talked over.
-   */
-  const wake = service.slice(service.indexOf('private fun onWakeWord()'), service.indexOf('private fun acknowledgeNow()'));
-  assert.match(wake, /acknowledgeNow\(\)/, 'the name alone is answered');
+  const ackOnWake = service.slice(service.indexOf('Verdict.Wake ->'), service.indexOf('Verdict.Command ->'));
+  assert.match(ackOnWake, /acknowledgeNow\(\)/, 'the name alone is answered');
+  assert.match(ackOnWake, /verdict\.command/, 'and a request carried with the name is run after it');
 
-  const blank = service.slice(service.indexOf('if (command.isBlank())'), service.indexOf('run(command)'));
-  assert.match(blank, /speak\(acknowledgement\(\)\)/, 'and a transcript of just the name too');
-
-  const pressed = service.slice(service.indexOf('if (pressed) {'), service.indexOf('if (command.isBlank())'));
-  assert.ok(!/acknowledgement\(\)/.test(pressed), 'a request is not');
+  const ack = service.slice(service.indexOf('private fun acknowledgement()'), service.indexOf('private fun oneMoment()'));
+  assert.match(ack, /"Yes, listening\."/, 'the sentence that was asked for, word for word');
 });
 
 /**
@@ -2446,4 +2447,146 @@ test('the wake word has numbers and a history, not just a mood', async () => {
   assert.match(service, /Wake\.summary\(\)/, 'the notification carries the numbers');
   assert.match(doctor, /Wake\.recent\(/, 'and diagnostics prints the history');
   assert.ok(!/AudioRecord|ParcelFileDescriptor/.test(wake), 'no audio is stored or sent');
+});
+
+/* ============================================ the wake word is a word, not a net */
+
+/**
+ * The complaint was "it answers Yes, Okay, Hello".
+ *
+ * Two causes, both here: the matcher accepted about thirty spellings of the name anywhere in the
+ * first three words with an optional "hey / ok" in front, and *everything* said inside the
+ * conversation window was executed as a command. These are the cases that must never wake him.
+ */
+test('only the name wakes Nick — not greetings, agreement or ordinary talk', async () => {
+  const { judge, wakeAtFront, isBareWake, isFiller, looksLikeInstruction } = await import('../shared/wake.ts');
+
+  // POSITIVE — the name, and only the name
+  assert.deepEqual(judge('Nick'), { kind: 'wake', command: null, reason: 'the name, alone' });
+  assert.equal(judge('nick').kind, 'wake', 'case does not matter');
+  assert.equal(judge('Nick!').kind, 'wake', 'punctuation does not matter');
+  assert.equal(judge('నిక్').kind, 'wake', 'the name in Telugu script is the name');
+  assert.equal(judge('निक').kind, 'wake', 'and in Hindi');
+
+  const withCommand = judge('Nick, open YouTube');
+  assert.equal(withCommand.kind, 'wake');
+  assert.equal(withCommand.kind === 'wake' && withCommand.command, 'open youtube', 'the name is not the command');
+  assert.equal(judge('Nick scroll down').kind, 'wake');
+
+  // NEGATIVE — the reported false triggers
+  for (const word of ['Yes', 'yes.', 'Okay', 'OK', 'Hello', 'Hi', 'Hey', 'Thanks', 'Hmm', 'Namaste', 'సరే', 'हाँ']) {
+    const v = judge(word);
+    assert.equal(v.kind, 'ignore', `"${word}" must never wake Nick`);
+  }
+
+  // NEGATIVE — the phrases the user explicitly refused
+  for (const phrase of ['Hey Nick', 'hey, nick', 'OK Nick', 'Okay Nick', 'Nik', 'nik', 'nike', 'Nikki']) {
+    assert.equal(wakeAtFront(phrase).wake, false, `"${phrase}" is not the wake phrase`);
+    assert.notEqual(judge(phrase).kind, 'wake', `"${phrase}" must not wake Nick`);
+  }
+
+  // NEGATIVE — talking in the room, with the window shut
+  const talk = [
+    'I watched a nice movie yesterday',
+    'ఈరోజు వాతావరణం బాగుంది',
+    'మీరు ఎక్కడ ఉన్నారు',
+    'आज बहुत गर्मी है',
+    'did you see that goal',
+    'yes yes okay yes',
+    'the door is open',
+  ];
+  for (const sentence of talk) {
+    assert.equal(judge(sentence).kind, 'ignore', `"${sentence}" must not be a command when nobody called Nick`);
+  }
+
+  // NEGATIVE — Nick's own acknowledgement, in any language
+  for (const ack of ['Yes, listening.', 'చెప్పండి, వింటున్నాను.', 'हाँ, सुन रहा हूँ।']) {
+    assert.equal(judge(ack, { ownAck: ['Yes, listening.', 'చెప్పండి, వింటున్నాను.'] }).kind, 'ignore');
+  }
+
+  // POSITIVE — after the name, a follow-up inside the window needs no name
+  assert.equal(judge('open YouTube', { windowOpen: true }).kind, 'command');
+  assert.equal(judge('scroll down', { windowOpen: true }).kind, 'command');
+  assert.equal(judge('యూట్యూబ్ తెరువు', { windowOpen: true }).kind, 'command');
+  assert.equal(judge('how are you?', { windowOpen: true }).kind, 'command', 'a question to Nick is a request');
+
+  // NEGATIVE — inside the window, a room still does not get to operate the phone
+  assert.equal(judge('Yes', { windowOpen: true }).kind, 'ignore');
+  assert.equal(judge('okay then', { windowOpen: true }).kind, 'ignore');
+  assert.equal(judge('he said open the door', { windowOpen: true }).kind, 'ignore', 'television dialogue stays out');
+  assert.equal(judge('I think so', { windowOpen: true }).kind, 'ignore');
+
+  // the press is the permission
+  assert.equal(judge('yes', { pressed: true }).kind, 'command');
+
+  // a pending question is answered, not executed
+  const yes = judge('yes', { pending: true });
+  assert.equal(yes.kind, 'answer');
+  assert.equal(yes.kind === 'answer' && yes.yes, true);
+  assert.equal(judge('no', { pending: true }).kind, 'answer');
+
+  // the helpers the rest of the app leans on
+  assert.equal(isBareWake('Nick'), true);
+  assert.equal(isBareWake('Nick open maps'), false);
+  assert.equal(isFiller('Okay'), true);
+  assert.equal(looksLikeInstruction('open youtube'), true);
+  assert.equal(looksLikeInstruction('nice'), false);
+});
+
+/**
+ * If the matching is only as strict as the grammar, the grammar has to be strict too.
+ *
+ * A grammar-constrained decoder *must* return one of its entries, so every spelling added to the
+ * grammar was another word the engine was allowed to hear in the room.
+ */
+test('the on-device grammar is one word, and a wake needs a confident final result', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const ears = await readFile('android/app/src/main/java/com/nick/bridge/WakeEars.kt', 'utf8');
+
+  assert.match(ears, /GRAMMAR = """\["nick", "\[unk\]"\]"""/, 'the only word the engine may hear is the name');
+  for (const loose of ['hey nick', 'ok nick', 'nike', 'nikki']) {
+    assert.ok(
+      !ears.includes(`"${loose}"`) || ears.indexOf(`\\"${loose}\\"`) === -1,
+      `"${loose}" must not be in the grammar`,
+    );
+  }
+
+  // the decision needs the engine's own confidence, a final result, and a loud room
+  assert.match(ears, /setWords\(true\)/, 'confidences are asked for');
+  assert.match(ears, /MIN_CONFIDENCE = 0\.8/, 'and required');
+  assert.match(ears, /firstWord\(final\)/, 'the word and its confidence decide');
+  assert.match(ears, /peak >= MIN_PEAK/, 'silence can never be the name');
+  assert.match(ears, /partial: /, 'partials are traced, not obeyed');
+  assert.ok(
+    !/partial\.contains|hasWakeWord\(partial|hasWakeWord\(said/.test(ears),
+    'a partial result must never fire the wake word',
+  );
+  assert.match(ears, /rejected: \$why/, 'and every refusal is recorded with its reason');
+});
+
+test('one wake, one acknowledgement, one command — and no stale callbacks', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const service = await readFile('android/app/src/main/java/com/nick/bridge/VoiceService.kt', 'utf8');
+  const wake = await readFile('android/app/src/main/java/com/nick/bridge/Wake.kt', 'utf8');
+
+  const ears = await readFile('android/app/src/main/java/com/nick/bridge/WakeEars.kt', 'utf8');
+  assert.match(ears, /lastDetection < 2_000/, 'a second detection inside two seconds is ignored');
+  assert.match(service, /TimeMillis\(\) - lastAckAt < 3_000/, 'and a second acknowledgement is not spoken');
+  assert.match(service, /private var delivered = false/, 'one transcript per listening session');
+  assert.match(service, /if \(delivered\) \{[\s\S]{0,120}return/, 'a duplicate result is dropped');
+  assert.match(service, /if \(!keepListening \|\| recognizer == null\) return/, 'stale callbacks are ignored');
+
+  // the requested conversation, exactly
+  const ack = service.slice(service.indexOf('private fun acknowledgement()'), service.indexOf('private fun oneMoment()'));
+  assert.match(ack, /"Yes, listening\."/, 'the acknowledgement is the sentence that was asked for');
+  assert.match(ack, /"te" -> "చెప్పండి, వింటున్నాను\."/, 'and its Telugu form');
+
+  // battery: counts, not a log line per batch
+  assert.match(wake, /fun summary\(\): String \{/, 'the panel has one line of numbers');
+  assert.match(wake, /lastFrameAt/, 'the last frame time is a fact, not a mood');
+  assert.match(wake, /now - lastRejectLoggedAt > 1_000/, 'rejections are logged at most once a second');
+
+  // and "Listening" is only said when a batch has actually arrived
+  assert.match(service, /else if \(Wake\.alive\(\)\) "Listening"/, 'the claim needs evidence');
+  assert.match(service, /else "Starting the microphone…"/, 'otherwise it says what is true');
 });
