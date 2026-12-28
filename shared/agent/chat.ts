@@ -17,7 +17,7 @@
  * The floor exists so that a rate-limited, offline or cold-started server still sounds like a
  * person rather than like a browser.
  */
-import { detectLanguage, languageRequest, type Lang } from '../lang.ts';
+import { detectLanguage, languageRequest, replyLanguage, type Lang } from '../lang.ts';
 
 type Line = Partial<Record<Lang, string>> & { en: string };
 
@@ -134,10 +134,11 @@ const BYE_BYE = /^(?:ok(?:ay)?\s+)?(?:bye|goodbye|bye bye|see you|good night|shu
 const AGREEMENT = /^(?:ok(?:ay)?|k|kk|hmm+|fine|got it|సరే|ఓకే|థాంక్స్|ठीक|हाँ|अच्छा)[\s!.,]*$/i;
 
 /** A line that is only politeness — no action, nothing to search for. */
-export function smallTalk(text: string): string | null {
+export function smallTalk(text: string, remembered?: Lang | null): string | null {
   const t = String(text ?? '').trim();
   if (!t || t.length > 60) return null;
-  const lang = detectLanguage(t);
+  // an English greeting inside a Telugu conversation is still a Telugu conversation
+  const lang = replyLanguage(t, remembered);
   if (languageRequest(t)) {
     const want = languageRequest(t)!;
     const name: Record<Lang, string> = {
@@ -165,9 +166,9 @@ export function smallTalk(text: string): string | null {
   return null;
 }
 
-/** The sentence for "I did not understand", in the language they used. */
-export function notUnderstood(text: string): string {
-  return pick(CONFUSED, detectLanguage(text));
+/** The sentence for "I did not understand", in the language of the conversation. */
+export function notUnderstood(text: string, remembered?: Lang | null): string {
+  return pick(CONFUSED, replyLanguage(text, remembered));
 }
 
 /**
