@@ -220,6 +220,12 @@ class VoiceService : Service() {
         )
         private val WAKE_TELUGU = Regex("నిక్|నిక్కు|నిక్కీ|నిక్క|హే\\s*నిక్|నిక్\\s*విను|నిక్\\s*బ్రిడ్జ్")
         private val WAKE_HINDI = Regex("निक|निक्की|निक्क|निकु|हे\\s*निक|निक\\s*ब्रिज")
+        // The same name in the other languages Nick speaks. Without these, "நிக்" in Tamil
+        // or "ನಿಕ್" in Kannada was a sentence about Nick, never a call to him.
+        private val WAKE_TAMIL = Regex("நிக்|நிக்கு|நிக்கி|நிக்கீ|ஹே\\s*நிக்|ஹெய்\\s*நிக்")
+        private val WAKE_KANNADA = Regex("ನಿಕ್|ನಿಕ್ಕು|ನಿಕ್ಕಿ|ಹೇ\\s*ನಿಕ್|ಹೆಯ್\\s*ನಿಕ್")
+        private val WAKE_MALAYALAM = Regex("നിക്|നിക്ക്|നിക്കു|ഹേ\\s*നിക്|ഹേയ്\\s*നിക്")
+        private val WAKE_BENGALI = Regex("নিক|নিকি|হে\\s*নিক|হেই\\s*নিক")
 
         /** How long one wake covers the sentences that follow it. */
         /** only the fallback when a preference is unreadable; NickPrefs.awakeMs is the truth */
@@ -236,12 +242,16 @@ class VoiceService : Service() {
          */
         fun hasWakeWord(text: String): Boolean {
             val head = text.trim().split(Regex("\\s+")).take(3).joinToString(" ")
-            return WAKE.containsMatchIn(head) || WAKE_TELUGU.containsMatchIn(head) || WAKE_HINDI.containsMatchIn(head)
+            return WAKE.containsMatchIn(head) || WAKE_TELUGU.containsMatchIn(head) || WAKE_HINDI.containsMatchIn(head) ||
+                WAKE_TAMIL.containsMatchIn(head) || WAKE_KANNADA.containsMatchIn(head) ||
+                WAKE_MALAYALAM.containsMatchIn(head) || WAKE_BENGALI.containsMatchIn(head)
         }
 
         /** The sentence with the wake word taken out of the front. */
         fun withoutWakeWord(text: String): String =
             text.replace(WAKE, " ").replace(WAKE_TELUGU, " ").replace(WAKE_HINDI, " ")
+                .replace(WAKE_TAMIL, " ").replace(WAKE_KANNADA, " ").replace(WAKE_MALAYALAM, " ")
+                .replace(WAKE_BENGALI, " ")
                 .trim().trimStart(',', '!', '.', ':', '-').trim()
 
         /** "stop", "ఆపు", "रुको" — the kill switch, spoken. */
@@ -1079,7 +1089,7 @@ class VoiceService : Service() {
         // stopping is never gated: a person saying "stop" to a microphone must be
         // obeyed in the same sentence, wake word or not
         if (isStopPhrase(text)) {
-            speak("Stopping.")
+            speak(line("Stopping.", "ఆపుతున్నాను.", "रुक रहा हूँ।", "நிறுத்துகிறேன்.", "ನಿಲ್ಲಿಸುತ್ತಿದ್ದೇನೆ.", "നിർത്തുന്നു."))
             stopSelf()
             return
         }
@@ -1141,6 +1151,17 @@ class VoiceService : Service() {
         run(command)
     }
 
+    /** A short system line in the language of the conversation. */
+    private fun line(en: String, te: String, hi: String, ta: String, kn: String, ml: String): String =
+        when (Voice.remembered(this)?.substringBefore('-')) {
+            "te" -> te
+            "hi" -> hi
+            "ta" -> ta
+            "kn" -> kn
+            "ml" -> ml
+            else -> en
+        }
+
     /** One word, in the language the phone is in. */
     /**
      * Is the conversation still open from the last wake?
@@ -1181,7 +1202,7 @@ class VoiceService : Service() {
                 note("approved")
                 background { runCatching { AgentHttp.approve(b, NickLink.session, id, true) } }
             }
-            speak("Okay.")
+            speak(line("Okay.", "సరే.", "ठीक है।", "சரி.", "ಸರಿ.", "ശരി."))
             return
         }
         if (isNo(text)) {
@@ -1190,12 +1211,21 @@ class VoiceService : Service() {
                 note("refused")
                 background { runCatching { AgentHttp.approve(b, NickLink.session, id, false) } }
             }
-            speak("Cancelled.")
+            speak(line("Cancelled.", "రద్దు చేశాను.", "रद्द कर दिया।", "ரத்து செய்தேன்.", "ರದ್ದು ಮಾಡಿದೆ.", "റദ്ദാക്കി."))
             return
         }
-        speak("Say yes or no.")
+        speak(yesOrNo())
         main.postDelayed({ resume() }, 400)
     }
+
+    private fun yesOrNo(): String = line(
+        "Say yes or no.",
+        "అవునా కాదా చెప్పండి.",
+        "हाँ या ना कहिए।",
+        "ஆம் அல்லது இல்லை என்று சொல்லுங்கள்.",
+        "ಹೌದು ಅಥವಾ ಇಲ್ಲ ಎಂದು ಹೇಳಿ.",
+        "അതെയോ അല്ലയോ എന്ന് പറയൂ.",
+    )
 
     private fun run(goal: String) {
         val b = base ?: run {
@@ -1317,7 +1347,7 @@ class VoiceService : Service() {
                 pendingConfirmId = id
                 pendingUntil = System.currentTimeMillis() + 60_000
                 val reason = confirm.optString("reason").ifBlank { confirm.optString("detail") }
-                speak("$reason Say yes or no.")
+                speak("$reason ${yesOrNo()}")
             }
 
             "action", "step" -> setState(State.ACTION_EXECUTING)
