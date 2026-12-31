@@ -8,7 +8,8 @@ package com.nick.bridge
  * Indian-English recogniser returns "sainik" for "Nick" — but every spelling added made the net
  * wider, so "hey nick", "ok nick" and a name inside a sentence all woke him.
  *
- * The phrase is now "Nivaro" (*nee-vaa-ro*), one spelling, no aliases.
+ * The phrase is now "Nivaro" (*nee-vaa-ro*), one spelling, no aliases. The person can set a
+ * different wake word in Settings; NickPrefs.wakeWord is the one source of the phrase.
  *
  * This is the same decision the server makes, mirrored line for line from `shared/wake.ts`
  * (which is the tested copy):
@@ -20,15 +21,8 @@ package com.nick.bridge
  */
 object WakeWord {
 
-    /**
-     * The wake phrase, exactly once.
-     *
-     * The previous phrase ("Nick") needed thirty spellings because it is a common name that an
-     * Indian-English model mishears. The new phrase exists only as a wake word, so there is one
-     * spelling and no aliases: "Nivaro", pronounced *nee-vaa-ro*. "Hey Nivaro", "OK Nivaro" and
-     * every near-miss are refusals on purpose — the tests assert it.
-     */
-    private val NAMES = setOf("nivaro")
+    /** Words of a wake phrase, normalized. */
+    private fun keyWords(wake: String): List<String> = words(wake)
 
     private val FILLER = setOf(
         "yes", "yeah", "yep", "ya", "yup", "no", "nope", "na", "ok", "okay", "k", "kk", "hmm",
@@ -90,7 +84,8 @@ object WakeWord {
     }
 
     /** The name, and not "nikki", "nikon", "nike" or "nice". */
-    fun isWakeToken(token: String): Boolean = NAMES.contains(token.lowercase().trim())
+    fun isWakeToken(token: String, wake: String = NickPrefs.DEFAULT_WAKE_WORD): Boolean =
+        normalize(wake) == token.lowercase().trim()
 
     /**
      * Out of the engine's own hypotheses, which one begins with the phrase?
@@ -99,19 +94,22 @@ object WakeWord {
      * **exact** first token is not a fuzzy match — it gives the engine's alternative readings a
      * fair hearing while keeping the phrase itself single and exact.
      */
-    fun wakeCandidate(candidates: List<String>): String? {
+    fun wakeCandidate(candidates: List<String>, wake: String = NickPrefs.DEFAULT_WAKE_WORD): String? {
+        val key = normalize(wake)
         for (candidate in candidates) {
-            val (wake, rest) = wakeAtFront(candidate)
-            if (wake) return if (rest.isEmpty()) "nivaro" else "nivaro $rest"
+            val (front, rest) = wakeAtFront(candidate, wake)
+            if (front) return if (rest.isEmpty()) key else "$key $rest"
         }
         return null
     }
 
-    /** Does the sentence begin with the name? "Hey Nick" does not. */
-    fun wakeAtFront(text: String): Pair<Boolean, String> {
+    /** Does the sentence begin with the configured wake phrase (one or more words)? */
+    fun wakeAtFront(text: String, wake: String = NickPrefs.DEFAULT_WAKE_WORD): Pair<Boolean, String> {
         val w = words(text)
-        if (w.isEmpty() || !isWakeToken(w[0])) return false to ""
-        return true to w.drop(1).joinToString(" ")
+        val key = keyWords(wake)
+        if (w.isEmpty() || key.isEmpty() || w.size < key.size) return false to ""
+        if (w.take(key.size) != key) return false to ""
+        return true to w.drop(key.size).joinToString(" ")
     }
 
     fun isFiller(text: String): Boolean {
@@ -161,6 +159,7 @@ object WakeWord {
         windowOpen: Boolean = false,
         pressed: Boolean = false,
         ownAck: List<String> = emptyList(),
+        wake: String = NickPrefs.DEFAULT_WAKE_WORD,
     ): Verdict {
         val raw = heard.trim()
         val t = normalize(raw)
@@ -170,7 +169,7 @@ object WakeWord {
             if (sameSentence(t, normalize(ack))) return Verdict.Ignore("my own acknowledgement")
         }
 
-        val (front, rest) = wakeAtFront(t)
+        val (front, rest) = wakeAtFront(t, wake)
         if (front) {
             if (rest.isEmpty()) return Verdict.Wake(null, "the name, alone")
             if (isFiller(rest)) return Verdict.Wake(null, "the name, then a filler word")

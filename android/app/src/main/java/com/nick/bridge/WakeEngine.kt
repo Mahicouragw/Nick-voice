@@ -30,39 +30,46 @@ import android.content.Context
  */
 object WakeEngine {
 
-    /** The phrase, in one spelling, exactly. */
+    /** The default phrase, in one spelling, exactly. */
     const val PHRASE = "nivaro"
+
+    /** The active phrase, which the person can change in Settings. */
+    fun phrase(ctx: Context): String = NickPrefs.wakeWord(ctx)
 
     /** Written by the build, read once. */
     private const val MARKER = "wake-lexicon.txt"
 
     @Volatile private var cached: Boolean? = null
 
-    /**
-     * Does the bundled model's lexicon contain the phrase?
-     *
-     * A missing marker means "not known" and is treated as **no**: a wake word that might not
-     * work must not be described as listening.
-     */
-    fun lexiconHasPhrase(ctx: Context): Boolean {
-        cached?.let { return it }
+    /** Does the bundled model's lexicon contain the phrase? */
+    fun lexiconHasPhrase(ctx: Context, phrase: String = phrase(ctx)): Boolean {
+        cached?.let { if (phrase == PHRASE) return it }
         val answer = runCatching {
             ctx.assets.open(MARKER).bufferedReader().use { reader ->
-                reader.readLines().any { it.trim().equals("nivaro=yes", ignoreCase = true) }
+                reader.readLines().any { it.trim().equals("$phrase=yes", ignoreCase = true) }
             }
         }.getOrDefault(false)
-        cached = answer
+        if (phrase == PHRASE) cached = answer
         return answer
     }
 
     /** Is the on-device spotter usable for *this* phrase, on this install? */
-    fun onDevice(ctx: Context): Boolean =
-        WakeEars.installed(ctx) && lexiconHasPhrase(ctx)
+    fun onDevice(ctx: Context): Boolean {
+        val phrase = phrase(ctx)
+        // The build only proves the lexicon for the default phrase. A custom word always
+        // uses the phone's speech service, which is open vocabulary and hears any word.
+        return phrase == PHRASE && WakeEars.installed(ctx) && lexiconHasPhrase(ctx, phrase)
+    }
 
     /** One line for the diagnostics screen: which engine, and the reason. */
-    fun describe(ctx: Context): String = when {
-        !WakeEars.installed(ctx) -> "phrase engine: phone speech service (no offline model in this build)"
-        lexiconHasPhrase(ctx) -> "phrase engine: on-device model (lexicon has \"$PHRASE\")"
-        else -> "phrase engine: phone speech service (the offline model's lexicon has no \"$PHRASE\")"
+    fun describe(ctx: Context): String {
+        val phrase = phrase(ctx)
+        return when {
+            phrase != PHRASE && WakeEars.installed(ctx) ->
+                "phrase engine: phone speech service (custom wake word \"$phrase\")"
+            !WakeEars.installed(ctx) -> "phrase engine: phone speech service (no offline model in this build)"
+            lexiconHasPhrase(ctx, phrase) -> "phrase engine: on-device model (lexicon has \"$phrase\")"
+            else -> "phrase engine: phone speech service (the offline model's lexicon has no \"$phrase\")"
+        }
     }
 }
