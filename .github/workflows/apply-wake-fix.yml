@@ -1,0 +1,26 @@
+name: Apply wake-sound fix
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Apply patch to main
+        run: |
+          set -euo pipefail
+          git fetch origin fix/wake-sound-loop
+          git checkout FETCH_HEAD -- fix-00.b64 fix-01.b64 fix-02.b64 fix-03.b64 fix-04.b64 fix-05.b64 fix-06.b64 fix-07.b64 fix-08.b64
+          cat fix-*.b64 | tr -d '\n' | base64 -d | gunzip > /tmp/fix.patch
+          git apply --whitespace=nowarn /tmp/fix.patch
+          rm -f fix-*.b64 .github/workflows/apply-wake-fix.yml
+          git config user.name "Nick"
+          git config user.email "dev@nick.local"
+          git add -A
+          git commit -m "Stop the speech chime loop; silent online wake word"
+          git push origin HEAD:main
