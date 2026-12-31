@@ -456,7 +456,7 @@ async function listModels(cfg: ProviderConfig): Promise<string[]> {
         )
       : await fetch(`${cfg.baseUrl}/models`, {
           headers: { authorization: `Bearer ${cfg.apiKey}` },
-          signal: AbortSignal.timeout(15_000),
+          signal: AbortSignal.timeout(25_000),
         });
     if (!res.ok) return [];
     const data = (await res.json()) as any;
@@ -679,7 +679,7 @@ export async function transcribeAny(
           method: 'POST',
           headers: { authorization: `Bearer ${cfg.apiKey}` },
           body: form,
-          signal: AbortSignal.timeout(15_000),
+          signal: AbortSignal.timeout(25_000),
         });
         if (!res.ok) {
           const body = await res.text().catch(() => '');
@@ -710,7 +710,7 @@ export async function transcribeAny(
             ],
             generationConfig: { temperature: 0 },
           }),
-          signal: AbortSignal.timeout(15_000),
+          signal: AbortSignal.timeout(25_000),
         },
       );
       if (!res.ok) {

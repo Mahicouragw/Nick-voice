@@ -48,16 +48,10 @@ class NickAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // every app switch, dialog and screen change is a chance the microphone was
-        // taken from us and never given back; re-arm it (throttled, and only while the
-        // person has listening switched on)
-        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            val now = System.currentTimeMillis()
-            if (now - lastKick > 3_000) {
-                lastKick = now
-                if (VoiceService.running) VoiceService.kick("listening")
-            }
-        }
+        // Passive observer only. This service used to nudge the microphone on every window
+        // change; that reopened audio capture while other apps were playing and made
+        // TalkBack and media sound wrong. The quiet AudioRecord loop survives app switches
+        // on its own, so no re-arm is needed here.
         val pkg = event?.packageName?.toString() ?: return
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             lastTitle = event.className?.toString()?.substringAfterLast('.') ?: pkg

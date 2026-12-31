@@ -157,7 +157,7 @@ export function looksLikeInstruction(text: string): boolean {
   const t = normalize(text);
   if (!t) return false;
   const w = t.split(' ');
-  if (t.length > 300) return false;
+  if (t.length > 1200) return false;
   if (CHATTER.test(t)) return false;
   if (VERBS.test(t) || VERBS_NATIVE.test(t)) return true;
   if (/\?$/.test(String(text ?? '').trim()) || QUESTION.test(t) || QUESTION_NATIVE.test(t)) return true;
@@ -206,7 +206,7 @@ export function judge(heard: string, hearing: Hearing = {}): Verdict {
   const raw = String(heard ?? '').trim();
   const t = normalize(raw);
   if (!t) return { kind: 'ignore', reason: 'nothing heard' };
-  if (t.length > 300) return { kind: 'ignore', reason: 'too long to be a command' };
+  if (t.length > 1200) return { kind: 'ignore', reason: 'too long to be a command' };
 
   for (const ack of hearing.ownAck ?? []) {
     if (sameSentence(t, normalize(ack))) return { kind: 'ignore', reason: 'my own acknowledgement' };

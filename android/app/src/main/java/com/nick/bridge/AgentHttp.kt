@@ -166,8 +166,8 @@ object AgentHttp {
     fun transcribe(base: String, wav: ByteArray): String? {
         val http = OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .writeTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
             .build()
         return try {
             val request = Request.Builder()

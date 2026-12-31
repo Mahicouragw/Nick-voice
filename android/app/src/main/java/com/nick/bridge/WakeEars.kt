@@ -404,14 +404,9 @@ object WakeEars {
         val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         if (min <= 0) return null
         val size = maxOf(min * 2, CHUNK * 2 * 2)
-        // VOICE_RECOGNITION asks the platform for the same processing a call gets:
-        // echo cancellation and noise suppression, which is what makes a wake word
-        // audible over a fan, a road, or a television.
-        val record = runCatching {
-            AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size)
-        }.getOrNull()
-        if (record != null && record.state == AudioRecord.STATE_INITIALIZED) return record
-        runCatching { record?.release() }
+        // Plain MIC, not VOICE_RECOGNITION: the recognition source switches some phones
+        // into voice-call audio processing, which ducks videos, music and TalkBack while
+        // the mic is open. An ordinary recording leaves other audio alone.
         return runCatching {
             AudioRecord(MediaRecorder.AudioSource.MIC, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size)
         }.getOrNull()?.takeIf { it.state == AudioRecord.STATE_INITIALIZED }

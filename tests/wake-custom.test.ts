@@ -61,3 +61,16 @@ test('the wake word listener uses AudioRecord or the model, never the chime loop
   assert.match(llm, /whisper-large-v3-turbo/, 'Groq Whisper is the speech-to-text model');
   assert.match(llm, /inline_data/, 'and a Gemini key can transcribe the clip too');
 });
+
+test('quiet ears never duck other audio, use plain MIC, and capture long commands', async () => {
+  const cloud = await readFile('android/app/src/main/java/com/nick/bridge/WakeCloud.kt', 'utf8');
+  const ears = await readFile('android/app/src/main/java/com/nick/bridge/WakeEars.kt', 'utf8');
+  const service = await readFile('android/app/src/main/java/com/nick/bridge/VoiceService.kt', 'utf8');
+  const acc = await readFile('android/app/src/main/java/com/nick/bridge/NickAccessibilityService.kt', 'utf8');
+  assert.ok(!/AudioSource\.VOICE_RECOGNITION/.test(cloud), 'wake loop uses plain MIC, not call-mode processing');
+  assert.ok(!/AudioSource\.VOICE_RECOGNITION/.test(ears), 'on-device ears use plain MIC too');
+  assert.ok(!/requestAudioFocus/.test(service), 'Nick never asks Android to duck or pause other audio');
+  assert.ok(!/VoiceService\.kick/.test(acc), 'accessibility events do not reopen the microphone');
+  assert.match(cloud, /fun capture\(/, 'a long command or question is captured quietly');
+  assert.match(service, /WakeCloud\.capture\(this, 30_000L\)/, 'the service uses the quiet ears for commands');
+});

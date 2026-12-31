@@ -102,7 +102,7 @@ class VoiceService : Service() {
         private const val ACK_DEADLINE_MS = 4_000L
 
         /** How long a command capture may run before it is a failure with a sentence. */
-        private const val COMMAND_TIMEOUT_MS = 12_000L
+        private const val COMMAND_TIMEOUT_MS = 35_000L
 
         /** The phrase, the acknowledgement, three tries, then the conversation ends. */
         private const val MAX_CAPTURE_ATTEMPTS = 3
@@ -529,7 +529,7 @@ class VoiceService : Service() {
             // 3. waiting for the phrase, and the engine is not hearing anything at all
             if (!busy && !speaking && state == State.IDLE_WAKE_LISTENING) {
                 val quietEars = useLocalEars()
-                val awake = if (WakeEngine.onDevice(this@VoiceService)) WakeEars.engineActive() else WakeCloud.engineActive()
+                val awake = if (WakeEngine.onDevice(this@VoiceService) && !localFallback) WakeEars.engineActive() else WakeCloud.engineActive()
                 val deaf = if (quietEars) {
                     !awake || Wake.silentFor() > 6_000
                 } else {
@@ -539,16 +539,16 @@ class VoiceService : Service() {
                 if (deaf) {
                     Wake.interrupted(
                         if (quietEars) "no audio for ${Wake.silentFor() / 1000}s"
-                        else "the speech service has been silent for ${(now - (if (sessionReadyAt > 0) sessionReadyAt else startAt)) / 1000}s",
+                        else "the wake word needs the online server",
                     )
                     if (quietEars) {
                         WakeEars.pause()
                         WakeCloud.pause()
                         armLocal()
                     } else {
-                        discarding()
-                        build()
-                        wakeSession("watchdog")
+                        // Never fall back to a SpeechRecognizer loop: its chime and audio
+                        // focus request are what disturbed videos, music and TalkBack.
+                        note("wake word needs the online server — tap 🎤 to speak")
                     }
                 }
             }
@@ -627,12 +627,11 @@ class VoiceService : Service() {
             }
         }
 
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            note("this phone has no speech recogniser")
-            stopSelf()
-            return
+        if (SpeechRecognizer.isRecognitionAvailable(this)) {
+            build()
+        } else {
+            note("no phone speech recogniser — using the online ears")
         }
-        build()
         keepListening = true
         Sounds.setVolume(NickPrefs.beepVolume(this))
         setState(State.STARTING)
@@ -737,7 +736,7 @@ class VoiceService : Service() {
             return
         }
         if (isCapturing() && mode == Mode.COMMAND) {
-            commandRecognizer()
+            commandEars()
             return
         }
         if (speaking) return
@@ -767,7 +766,11 @@ class VoiceService : Service() {
     private fun useLocalEars(): Boolean =
         NickPrefs.wakeRequired(this) && NickPrefs.localEars(this) &&
             (WakeEngine.onDevice(this) || WakeCloud.available(this)) &&
-            !localFallback && !speaking && !busy
+            !speaking && !busy
+
+    /** Commands can use the same silent online ears as the wake word. */
+    private fun cloudCommandAvailable(): Boolean =
+        NickPrefs.localEars(this) && WakeCloud.available(this) && !speaking && !busy
 
     /* -------------------------------------------------------- the one pipeline */
 
@@ -918,7 +921,42 @@ class VoiceService : Service() {
         }
         captureTimeout = watchdog
         main.postDelayed(watchdog, COMMAND_TIMEOUT_MS)
+        commandEars()
+    }
+
+    /** Pick the quiet online ears when possible; the phone recogniser is the fallback. */
+    private fun commandEars() {
+        if (!keepListening || mode != Mode.COMMAND) return
+        if (cloudCommandAvailable()) {
+            if (!WakeCloud.captureActive()) cloudCommand()
+            return
+        }
         commandRecognizer()
+    }
+
+    /** One long, quiet command capture — no chime, no audio focus, no 12 s cut-off. */
+    private fun cloudCommand() {
+        val token = captureToken
+        mode = Mode.COMMAND
+        delivered = false
+        main.postDelayed({
+            if (token != captureToken || mode != Mode.COMMAND) return@postDelayed
+            delivered = false
+            tries++
+            startAt = System.currentTimeMillis()
+            setState(State.COMMAND_CAPTURE_START)
+            WakeCloud.capture(this, 30_000L) { text ->
+                main.post {
+                    if (token != captureToken || mode != Mode.COMMAND) return@post
+                    if (ackPending) return@post
+                    when {
+                        text == null -> captureFailed("the online ears could not hear the command", "online failed")
+                        text.isBlank() -> captureFailed("nothing was recognised", "empty transcript")
+                        else -> captureComplete(text)
+                    }
+                }
+            }
+        }, 40)
     }
 
     private fun isCapturing(): Boolean =
@@ -1169,7 +1207,9 @@ class VoiceService : Service() {
             armLocal()
             return
         }
-        wakeSession(why)
+        // No quiet ears: never start the system recogniser in a loop. Its chime and audio
+        // focus change disturb every other app; a tap on 🎤 still works for one sentence.
+        note("wake word needs the online server — tap 🎤 to speak")
     }
 
     /**
@@ -1183,7 +1223,7 @@ class VoiceService : Service() {
     private fun armLocal() {
         if (!keepListening || busy || speaking || NickPrefs.micMuted(this)) return
         if (state != State.IDLE_WAKE_LISTENING) setState(State.IDLE_WAKE_LISTENING)
-        if (WakeEngine.onDevice(this)) {
+        if (WakeEngine.onDevice(this) && !localFallback) {
             note("waiting for \"${NickPrefs.wakeDisplay(this)}\" (on-device)")
             main.postDelayed({
                 if (keepListening && !busy && !speaking && !WakeEars.ready && !localFallback) {
@@ -1204,7 +1244,6 @@ class VoiceService : Service() {
         if (!keepListening || busy || speaking || NickPrefs.micMuted(this)) return
         if (!WakeCloud.available(this)) {
             note("online wake needs the server — or tap the microphone button")
-            wakeSession("no server for online wake")
             return
         }
         if (state != State.IDLE_WAKE_LISTENING) setState(State.IDLE_WAKE_LISTENING)
@@ -1262,7 +1301,7 @@ class VoiceService : Service() {
         val first = candidates.firstOrNull().orEmpty()
         if (first.isNotBlank()) Wake.rejected("not the phrase: \"${first.take(40)}\"")
         // the session ended on speech that was not the phrase; listen again without ceremony
-        main.postDelayed({ if (mode == Mode.WAKE) wakeSession("not the phrase") }, 150)
+        main.postDelayed({ if (mode == Mode.WAKE) startWakeListening("not the phrase") }, 150)
     }
 
     /** An error while waiting for the phrase: never says anything, only keeps listening. */
@@ -1274,7 +1313,7 @@ class VoiceService : Service() {
             SpeechRecognizer.ERROR_NO_MATCH,
             SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
                 quietStreak++
-                main.postDelayed({ if (mode == Mode.WAKE) wakeSession("silence") }, 80)
+                main.postDelayed({ if (mode == Mode.WAKE) startWakeListening("silence") }, 80)
             }
             SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                 setState(State.MICROPHONE_OFF)
@@ -1285,7 +1324,7 @@ class VoiceService : Service() {
             SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
                 quietFailure()
                 Wake.interrupted(lastErr)
-                main.postDelayed({ if (mode == Mode.WAKE) wakeSession("microphone busy") }, backoff.coerceAtLeast(800))
+                main.postDelayed({ if (mode == Mode.WAKE) startWakeListening("microphone busy") }, backoff.coerceAtLeast(800))
             }
             SpeechRecognizer.ERROR_CLIENT,
             SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> {
@@ -1297,11 +1336,11 @@ class VoiceService : Service() {
                     Wake.stageFailed(Wake.Stage.WAKE, "the speech service keeps refusing")
                     tapToRestore("The phone's speech service is not answering")
                 }
-                main.postDelayed({ if (mode == Mode.WAKE) wakeSession("connection lost") }, 600)
+                main.postDelayed({ if (mode == Mode.WAKE) startWakeListening("connection lost") }, 600)
             }
             else -> {
                 quietFailure()
-                main.postDelayed({ if (mode == Mode.WAKE) wakeSession(lastErr) }, 500)
+                main.postDelayed({ if (mode == Mode.WAKE) startWakeListening(lastErr) }, 500)
             }
         }
     }
@@ -1395,7 +1434,7 @@ class VoiceService : Service() {
                 ackPending -> startCommandCapture("resume with an acknowledgement pending")
                 busy -> Unit
                 speaking -> Unit
-                isCapturing() -> commandRecognizer()
+                isCapturing() -> commandEars()
                 else -> startWakeListening("resume")
             }
         }, 250 + backoff)
@@ -2164,20 +2203,11 @@ class VoiceService : Service() {
     private val focusListener = android.media.AudioManager.OnAudioFocusChangeListener { }
 
     private fun focus(on: Boolean) {
-        val am = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return
-        if (on == focused) return
-        focused = on
-        runCatching {
-            if (on) {
-                am.requestAudioFocus(
-                    focusListener,
-                    android.media.AudioManager.STREAM_MUSIC,
-                    android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
-                )
-            } else {
-                am.abandonAudioFocus(focusListener)
-            }
-        }
+        // Deliberately never requests audio focus. Asking Android to duck made videos,
+        // music and TalkBack quiet or pause whenever Nick spoke or listened. Nick mixes
+        // his short reply over what is playing and leaves every other app at full volume.
+        focused = false
+        if (on) focused = false
     }
 
     /**

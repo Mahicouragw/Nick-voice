@@ -10,24 +10,22 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
 /**
- * The online wake word, without the phone's speech service chime.
+ * Quiet ears: wake word and commands without the phone's speech service.
  *
- * The phone's `SpeechRecognizer` plays a short two-tone chime every time it is started. A
- * wake-word loop starts it again after every silent timeout — roughly once a second — and
- * that is the endless "tidin, tidin" the person heard while reading or watching videos.
- * Starting it less often is not a fix; the chime has to stop existing.
+ * The phone's `SpeechRecognizer` plays a short two-tone chime on every start, takes audio
+ * focus (which ducks videos, music and TalkBack) and restarts after every silent timeout.
+ * That was the endless "tidin, tidin" and the reason everything else on the phone sounded
+ * wrong while Nick was listening.
  *
- * So the microphone is opened here with `AudioRecord` (no sound at all), the audio is kept
- * on the phone until somebody actually speaks, and only then is a short WAV clip sent to
- * this app's own server, which asks Whisper for the words. The phrase is matched with the
- * same strict [WakeWord.wakeAtFront] rule as everywhere else, and a request said in the
- * same breath ("Nivaro, open YouTube") is passed on with the wake.
+ * So the microphone is opened here with `AudioRecord` on the plain `MIC` source: no sound,
+ * no call-mode audio routing, no focus request. Audio stays on the phone until somebody
+ * actually speaks; then a WAV clip goes to this app's server, which asks Whisper for the
+ * words. The same path handles a long question or command after the wake word.
  *
- * Rules kept from [WakeEars]:
- *  1. One owner of the microphone: the service pauses this before any command capture,
- *     before it speaks, and before the on-device spotter runs.
- *  2. Never fake listening: [diag] says what is really happening, and an unreachable server
- *     is reported and retried with a pause instead of spinning.
+ * Rules:
+ *  1. One owner of the microphone: the service pauses this before it speaks, before the
+ *     on-device spotter runs, and before a command capture.
+ *  2. Never fake listening: [diag] says what is really happening.
  *  3. Never upload silence: a clip is sent only when the local loudness check sees a voice.
  */
 object WakeCloud {
@@ -35,8 +33,10 @@ object WakeCloud {
     private const val FRAME_MS = 100
     private const val FRAME = RATE * FRAME_MS / 1000       // 1600 samples, 100 ms
     private const val PREROLL_FRAMES = 4                   // 400 ms before the voice starts
-    private const val SILENCE_FRAMES = 4                   // 400 ms of quiet ends a sentence
-    private const val MAX_FRAMES = 35                      // 3.5 s is enough for a wake phrase
+    private const val WAKE_SILENCE_FRAMES = 10             // 1 s pause ends a wake sentence
+    private const val WAKE_MAX_FRAMES = 120                // 12 s: wake word plus a full question
+    private const val COMMAND_SILENCE_FRAMES = 15          // 1.5 s pause ends a long command
+    private const val COMMAND_MAX_MS = 30_000L             // a long question still fits
     private const val SPEECH_PEAK = 0.02                   // a voice in the same room
     private const val RETRY_MS = 6_000L                    // pause uploads after a server error
     private const val DEBOUNCE_MS = 2_000L
@@ -53,9 +53,11 @@ object WakeCloud {
         private set
 
     private val running = AtomicBoolean(false)
+    private val capturingNow = AtomicBoolean(false)
     private val uploading = AtomicBoolean(false)
     @Volatile private var wanted = false
     @Volatile private var thread: Thread? = null
+    @Volatile private var captureThread: Thread? = null
     @Volatile private var onWake: ((String?) -> Unit)? = null
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var lastDetection = 0L
@@ -65,12 +67,15 @@ object WakeCloud {
     fun available(ctx: Context): Boolean = !NickPrefs.url(ctx).isNullOrBlank()
 
     /** Is the capture loop holding the microphone right now? */
-    fun engineActive(): Boolean = running.get()
+    fun engineActive(): Boolean = running.get() || capturingNow.get()
+
+    /** Is a one-shot command capture running? */
+    fun captureActive(): Boolean = capturingNow.get()
 
     fun start(ctx: Context, wake: (String?) -> Unit) {
         onWake = wake
         wanted = true
-        if (running.get() || thread?.isAlive == true) return
+        if (running.get() || thread?.isAlive == true || capturingNow.get()) return
         val app = ctx.applicationContext
         val saved = NickPrefs.url(app)
         if (saved.isNullOrBlank()) {
@@ -89,9 +94,13 @@ object WakeCloud {
     fun pause() {
         wanted = false
         running.set(false)
+        capturingNow.set(false)
         val t = thread
         thread = null
         if (t != null && t !== Thread.currentThread()) runCatching { t.join(600) }
+        val c = captureThread
+        captureThread = null
+        if (c != null && c !== Thread.currentThread()) runCatching { c.join(600) }
         if (ready) diag = "paused"
     }
 
@@ -155,7 +164,7 @@ object WakeCloud {
                         } else {
                             utterance.add(chunk)
                             if (loud) silence = 0 else silence += 1
-                            if (silence >= SILENCE_FRAMES || utterance.size >= MAX_FRAMES) {
+                            if (silence >= WAKE_SILENCE_FRAMES || utterance.size >= WAKE_MAX_FRAMES) {
                                 val clip = utterance
                                 utterance = null
                                 pre.clear()
@@ -177,6 +186,116 @@ object WakeCloud {
         } finally {
             if (!running.get()) diag = "paused"
         }
+    }
+
+    /**
+     * Record exactly one utterance for a command or a question, quietly.
+     *
+     * Ends after 1.5 s of silence or 30 s, whichever comes first, so a long natural question
+     * is sent whole instead of being cut to the first few words. The callback receives the
+     * transcript, "" when nobody spoke, or null when the server could not be asked.
+     */
+    fun capture(ctx: Context, maxMs: Long = COMMAND_MAX_MS, onText: (String?) -> Unit) {
+        // one microphone owner: the wake loop lets go before this starts
+        pause()
+        val app = ctx.applicationContext
+        val saved = NickPrefs.url(app)
+        if (saved.isNullOrBlank()) {
+            diag = "no server saved"
+            main.post { onText(null) }
+            return
+        }
+        val base = AgentHttp.base(saved)
+        ready = true
+        diag = "listening for you (online)"
+        capturingNow.set(true)
+        val cap = maxMs.coerceIn(3_000L, COMMAND_MAX_MS)
+        val t = Thread({
+            var mic: AudioRecord? = null
+            var result: String? = null
+            try {
+                val rec = open()
+                mic = rec
+                if (rec == null) {
+                    diag = "the microphone would not open"
+                    result = null
+                    return@Thread
+                }
+                rec.startRecording()
+                if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                    diag = "the microphone did not start recording"
+                    result = null
+                    return@Thread
+                }
+                Wake.opening("online command")
+                diag = "listening for your command (online)"
+                val maxFrames = (cap / FRAME_MS).toInt().coerceIn(20, (COMMAND_MAX_MS / FRAME_MS).toInt())
+                val frame = ShortArray(FRAME)
+                val pre = ArrayDeque<ShortArray>()
+                val utterance = ArrayList<ShortArray>()
+                var started = false
+                var silence = 0
+                var frames = 0
+                while (capturingNow.get() && frames < maxFrames) {
+                    val n = rec.read(frame, 0, frame.size)
+                    if (n <= 0) {
+                        diag = "the microphone returned nothing ($n)"
+                        break
+                    }
+                    Wake.frame()
+                    frames++
+                    val chunk = frame.copyOf(n)
+                    val loud = rms(chunk) >= SPEECH_PEAK
+                    if (!started) {
+                        pre.addLast(chunk)
+                        while (pre.size > PREROLL_FRAMES) pre.removeFirst()
+                        if (loud) {
+                            started = true
+                            utterance.addAll(pre)
+                            pre.clear()
+                            silence = 0
+                        }
+                    } else {
+                        utterance.add(chunk)
+                        if (loud) silence = 0 else silence += 1
+                        // at least half a second of speech before a pause can end it
+                        if (silence >= COMMAND_SILENCE_FRAMES && utterance.size >= 6) break
+                    }
+                }
+                if (!capturingNow.get()) {
+                    result = ""
+                    return@Thread
+                }
+                if (!started || utterance.isEmpty()) {
+                    diag = "heard no speech"
+                    result = ""
+                    return@Thread
+                }
+                val wav = wav(utterance)
+                val text = AgentHttp.transcribe(base, wav)
+                if (text == null) {
+                    pauseUploadUntil = System.currentTimeMillis() + RETRY_MS
+                    diag = "online command unavailable — tap 🎤 or retry shortly"
+                    result = null
+                } else {
+                    heard = text.take(60)
+                    diag = if (text.isBlank()) "heard no speech" else "heard: \"${text.take(40)}\""
+                    result = text
+                }
+            } catch (err: Throwable) {
+                pauseUploadUntil = System.currentTimeMillis() + RETRY_MS
+                diag = "online command error: ${(err.message ?: err.javaClass.simpleName).take(50)}"
+                result = null
+            } finally {
+                runCatching { mic?.stop() }
+                runCatching { mic?.release() }
+                capturingNow.set(false)
+                val answer = result
+                main.post { onText(answer) }
+            }
+        }, "nick-command-upload")
+        captureThread = t
+        t.start()
     }
 
     /** Send one short clip and look at the words. Only one upload runs at a time. */
@@ -258,15 +377,17 @@ object WakeCloud {
         return out
     }
 
+    /**
+     * Plain `MIC` on purpose, never `VOICE_RECOGNITION`.
+     *
+     * On several phones the recognition source switches the audio hardware into voice-call
+     * processing, and that ducks or reroutes video sound, music and TalkBack while the mic is
+     * open. Plain `MIC` is an ordinary recording and leaves all other audio untouched.
+     */
     private fun open(): AudioRecord? {
         val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         if (min <= 0) return null
         val size = maxOf(min * 2, FRAME * 2 * 2)
-        val record = runCatching {
-            AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size)
-        }.getOrNull()
-        if (record != null && record.state == AudioRecord.STATE_INITIALIZED) return record
-        runCatching { record?.release() }
         return runCatching {
             AudioRecord(MediaRecorder.AudioSource.MIC, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size)
         }.getOrNull()?.takeIf { it.state == AudioRecord.STATE_INITIALIZED }

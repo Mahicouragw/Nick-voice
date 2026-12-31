@@ -2600,14 +2600,14 @@ test('one wake, one acknowledgement, one command — the handover that was broke
   assert.match(ackDone, /finishConversation\("said goodbye/, 'a goodbye prompt ends the conversation instead of opening a microphone');
   assert.match(ackDone, /startCommandCapture\(why\)/, 'and an acknowledgement starts the capture');
   assert.match(service, /ACK_DEADLINE_MS/, 'a deadline starts it anyway if the engine never answers');
-  assert.match(service, /private const val COMMAND_TIMEOUT_MS = 12_000L/, 'the capture has a timeout');
+  assert.match(service, /private const val COMMAND_TIMEOUT_MS = 35_000L/, 'the capture has a long-question timeout');
   assert.match(service, /"మళ్ళీ చెప్పండి\."/, 'a failed attempt asks for the sentence again');
   assert.match(service, /private const val MAX_CAPTURE_ATTEMPTS = 3/, 'and the retries are bounded');
 
   // no path may go back to the phrase while a command is owed
   const resume = service.slice(service.indexOf('private fun resume()'), service.indexOf('private fun hush()'));
   assert.match(resume, /ackPending -> startCommandCapture/, 'resume respects a pending capture');
-  assert.match(resume, /isCapturing\(\) -> commandRecognizer/, 'and continues a capture in progress');
+  assert.match(resume, /isCapturing\(\) -> commandEars/, 'and continues a capture in progress');
   assert.ok(!/listenCloud/.test(service), 'the old second path is gone, not left beside the new one');
 
   // exactly one transcript per conversation
