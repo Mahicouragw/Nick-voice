@@ -1,0 +1,31 @@
+name: Fix watchdog context
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Replace watchdog receiver
+        run: |
+          set -euo pipefail
+          FILE=android/app/src/main/java/com/nick/bridge/VoiceService.kt
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('android/app/src/main/java/com/nick/bridge/VoiceService.kt')
+          s = p.read_text()
+          old = 'val awake = if (WakeEngine.onDevice(this)) WakeEars.engineActive()'
+          new = 'val awake = if (WakeEngine.onDevice(this@VoiceService)) WakeEars.engineActive()'
+          assert old in s, 'expected watchdog line not found'
+          p.write_text(s.replace(old, new, 1))
+          PY
+          rm -f .github/workflows/fix-watchdog.yml
+          git config user.name "Nick"
+          git config user.email "dev@nick.local"
+          git add -A
+          git commit -m "Fix watchdog to use the service context"
+          git push origin HEAD:main
