@@ -66,7 +66,7 @@ class TalkActivity : AppCompatActivity() {
     private lateinit var transcript: TextView
     private lateinit var mic: Button
 
-    private val AUTO_LANGS = listOf("te-IN", "en-IN", "hi-IN")
+    private val AUTO_LANGS = listOf("te-IN", "en-IN", "hi-IN", "ta-IN", "kn-IN", "ml-IN", "bn-IN", "ur-IN")
     private var autoAt = 0
     @Volatile private var pinnedLang: String? = null
 
@@ -311,15 +311,15 @@ class TalkActivity : AppCompatActivity() {
              * Nothing on this screen opens a recogniser while Live is on. The screen shows the
              * service's state and forwards the buttons to it — because a microphone owned by
              * an activity stops the moment the person opens Instagram, and that is precisely
-             * when they want to say "Nick".
+             * when they want to say the wake word.
              */
             wantListening = false
-            mic.text = "… Live — say \"Nick\""
+            mic.text = "… Live — say \"${NickPrefs.wakeDisplay(this)}\""
             if (!VoiceService.running) {
                 NickPrefs.setListening(this, true)
                 runCatching { VoiceService.start(this) }
             }
-            status.text = "live · listening for \"Nick\" — works in other apps too"
+            status.text = "live · listening for \"${NickPrefs.wakeDisplay(this)}\" — works in other apps too"
         } else if (!session.isNullOrBlank() && !wantListening && !busy &&
             !VoiceService.running &&
             checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -424,7 +424,7 @@ class TalkActivity : AppCompatActivity() {
          * This screen kept the old rule — `Locale.getDefault()` — after the service was
          * fixed, and this is the screen the person talks to. On a Lenovo set to English that
          * meant Telugu was never listened for: the transcript came back in English, the model
-         * answered in English, and the voice read English. The three languages are tried in
+         * answered in English, and the voice read English. The languages are tried in
          * turn, and the one that produces words is kept for the rest of the conversation.
          */
         val chosen = Voice.choice(this@TalkActivity)
@@ -585,7 +585,7 @@ class TalkActivity : AppCompatActivity() {
              * microphone only while the activity is in front. The moment the person switched
              * to Instagram, Chrome or YouTube the activity went to the background, its
              * recogniser was torn down by the platform, the service was already stopped — and
-             * nothing was listening for "Nick" at all, while the screen had said Listening.
+             * nothing was listening for the wake word at all, while the screen had said Listening.
              *
              * A foreground service with the microphone type is the only owner that survives an
              * app switch. So this screen never opens the microphone in Live mode: it starts
@@ -596,12 +596,13 @@ class TalkActivity : AppCompatActivity() {
             stopListening()
             runCatching { VoiceService.start(this) }
             if (NickPrefs.handsFree(this)) {
-                mic.text = "… Live — say \"Nick\""
-                status.text = "live · listening for \"Nick\" — works in other apps too"
-                toast("Live — say \"Nick\" from any app, then your command.")
+                val name = NickPrefs.wakeDisplay(this)
+                mic.text = "… Live — say \"$name\""
+                status.text = "live · listening for \"$name\" — works in other apps too"
+                toast("Live — say \"$name\" from any app, then your command.")
             } else {
                 mic.text = "🎤 Tap and speak"
-                status.text = "live · press 🎤 to speak · otherwise the ears wait for \"Nick\""
+                status.text = "live · press 🎤 to speak · otherwise the ears wait for \"${NickPrefs.wakeDisplay(this)}\""
                 toast("Live — press 🎤 when you want to say something")
             }
         } else {
@@ -853,9 +854,9 @@ class TalkActivity : AppCompatActivity() {
             if (live) {
                 val why = when (VoiceService.state) {
                     VoiceService.State.IDLE_WAKE_LISTENING ->
-                        if (Wake.alive()) "waiting for \"Nivaro\"" else "starting the microphone"
+                        if (Wake.alive()) "waiting for \"${NickPrefs.wakeDisplay(this@TalkActivity)}\"" else "starting the microphone"
                     VoiceService.State.STARTING -> "starting the microphone"
-                    VoiceService.State.EXACT_WAKE_DETECTED -> "heard \"Nivaro\""
+                    VoiceService.State.EXACT_WAKE_DETECTED -> "heard \"${NickPrefs.wakeDisplay(this@TalkActivity)}\""
                     VoiceService.State.ACKNOWLEDGMENT -> "answering"
                     VoiceService.State.COMMAND_CAPTURE_START -> "listening for your command"
                     VoiceService.State.COMMAND_AUDIO_RECEIVED -> "hearing you"

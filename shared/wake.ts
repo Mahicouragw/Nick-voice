@@ -29,8 +29,8 @@
  * must not act on the room.
  */
 
-/** The wake phrase, and only the wake phrase. */
-export const WAKE = 'nivaro';
+/** The default wake phrase; NICK_WAKE_WORD can override it for a server deployment. */
+export const WAKE = (process.env.NICK_WAKE_WORD || 'nivaro').trim().toLowerCase() || 'nivaro';
 
 /**
  * No variants. None.
@@ -96,9 +96,10 @@ export function words(text: string): string[] {
 }
 
 /** Is this token the name? Not "nikki", not "nikon", not "nike" — the name. */
-export function isWakeToken(token: string): boolean {
+export function isWakeToken(token: string, wake: string = WAKE): boolean {
   const t = token.toLowerCase().trim();
-  return t === WAKE || WAKE_SCRIPTS.includes(t);
+  const phrase = normalize(wake);
+  return t === phrase || WAKE_SCRIPTS.includes(t);
 }
 
 /**
@@ -108,26 +109,29 @@ export function isWakeToken(token: string): boolean {
  * **exact** first token is not a fuzzy match — it is giving the engine's alternative readings a
  * fair hearing while keeping the phrase itself single and exact. Used by the wake loop.
  */
-export function wakeCandidate(candidates: readonly string[]): string | null {
+export function wakeCandidate(candidates: readonly string[], wake: string = WAKE): string | null {
+  const phrase = normalize(wake);
   for (const candidate of candidates ?? []) {
-    const { wake, rest } = wakeAtFront(String(candidate ?? ''));
-    if (wake) return rest ? `${WAKE} ${rest}`.trim() : WAKE;
+    const at = wakeAtFront(String(candidate ?? ''), wake);
+    if (at.wake) return at.rest ? `${phrase} ${at.rest}`.trim() : phrase;
   }
   return null;
 }
 
-/** Does this sentence *begin* with the name? "Hey Nick" does not. */
-export function wakeAtFront(text: string): { wake: boolean; rest: string } {
+/** Does this sentence begin with the wake phrase (one or more words)? */
+export function wakeAtFront(text: string, wake: string = WAKE): { wake: boolean; rest: string } {
   const w = words(text);
-  if (!w.length) return { wake: false, rest: '' };
-  if (!isWakeToken(w[0])) return { wake: false, rest: '' };
-  return { wake: true, rest: w.slice(1).join(' ') };
+  const key = words(wake);
+  if (!w.length || !key.length || w.length < key.length) return { wake: false, rest: '' };
+  for (let i = 0; i < key.length; i++) if (w[i] !== key[i]) return { wake: false, rest: '' };
+  return { wake: true, rest: w.slice(key.length).join(' ') };
 }
 
 /** Exactly the name, and nothing else. What a wake event is. */
-export function isBareWake(text: string): boolean {
+export function isBareWake(text: string, wake: string = WAKE): boolean {
   const w = words(text);
-  return w.length === 1 && isWakeToken(w[0]);
+  const key = words(wake);
+  return w.length === key.length && key.length > 0 && wakeAtFront(text, wake).wake;
 }
 
 export function isFiller(text: string): boolean {
@@ -187,6 +191,8 @@ export interface Hearing {
   pressed?: boolean;
   /** sentences Nick himself may have just said */
   ownAck?: string[];
+  /** the configured wake phrase (defaults to WAKE / NICK_WAKE_WORD) */
+  wake?: string;
 }
 
 /**
@@ -206,7 +212,7 @@ export function judge(heard: string, hearing: Hearing = {}): Verdict {
     if (sameSentence(t, normalize(ack))) return { kind: 'ignore', reason: 'my own acknowledgement' };
   }
 
-  const front = wakeAtFront(t);
+  const front = wakeAtFront(t, hearing.wake);
   if (front.wake) {
     const rest = front.rest;
     // "Nick" alone, or "Nick — open YouTube" in one breath. The name is never the command.
@@ -233,7 +239,7 @@ export function judge(heard: string, hearing: Hearing = {}): Verdict {
 }
 
 /** "Nick open youtube" → "open youtube"; anything else unchanged. */
-export function stripWake(text: string): string {
-  const { wake, rest } = wakeAtFront(text);
+export function stripWake(text: string, wakeWord: string = WAKE): string {
+  const { wake, rest } = wakeAtFront(text, wakeWord);
   return wake ? rest : normalize(text);
 }

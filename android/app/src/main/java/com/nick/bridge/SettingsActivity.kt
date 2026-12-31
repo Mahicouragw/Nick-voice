@@ -251,6 +251,34 @@ class SettingsActivity : AppCompatActivity() {
             NickPrefs.setAwakeMs(this, next)
             showVoice()
         })
+
+        /* ------------------------------------------------------- the wake word */
+        box.addView(paragraph("Wake word: say \"${NickPrefs.wakeDisplay(this)}\", wait for the answer, then say your command. You can change it to any word or short phrase (\"Jarvis\", \"Hey Nick\")."))
+        val wakeField = EditText(this).apply {
+            hint = "Wake word (default: Nivaro)"
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT
+            setText(NickPrefs.wakeDisplay(this@SettingsActivity))
+            contentDescription = "Wake word, currently ${NickPrefs.wakeDisplay(this@SettingsActivity)}"
+        }
+        box.addView(wakeField)
+        box.addView(button("Save wake word") {
+            val typed = wakeField.text.toString().trim()
+            if (typed.isEmpty()) {
+                toast("Type a wake word first")
+            } else {
+                NickPrefs.setWakeWord(this, typed)
+                toast("Wake word saved: ${NickPrefs.wakeDisplay(this)}")
+                VoiceService.kick("wake word changed")
+                showVoice()
+            }
+        })
+        box.addView(button("Answer language: ${Voice.choice(this).label}") {
+            val next = Voice.Choice.entries[(Voice.choice(this).ordinal + 1) % Voice.Choice.entries.size]
+            Voice.setChoice(this, next)
+            toast("Language: ${next.label}")
+            showVoice()
+        })
         /**
          * The floating button.
          *
@@ -295,10 +323,13 @@ class SettingsActivity : AppCompatActivity() {
         )
         box.addView(
             android.widget.TextView(this).apply {
-                text = if (!WakeEars.installed(this@SettingsActivity)) {
-                    "This build has no wake-word model — the phone's own speech service is used."
-                } else {
-                    "Hears \"Nick\" on the phone itself: offline, no account, no quota. " +
+                val name = NickPrefs.wakeDisplay(this@SettingsActivity)
+                text = when {
+                    !WakeEars.installed(this@SettingsActivity) ->
+                        "This build has no offline model — the phone's own speech service hears \"$name\" in any language."
+                    NickPrefs.wakeWord(this@SettingsActivity) != WakeEngine.PHRASE ->
+                        "The custom wake word \"$name\" is heard by the phone's speech service (online, works in any language). The offline model only knows \"Nivaro\"."
+                    else -> "Hears \"$name\" on the phone itself: offline, no account, no quota. " +
                         if (WakeEars.ready) "Ready." else "Loading the model…"
                 }
                 textSize = 12f

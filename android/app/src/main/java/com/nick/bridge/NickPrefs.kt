@@ -13,6 +13,35 @@ object NickPrefs {
     private const val FILE = "nick"
     private const val KEY_URL = "bridge_url"
 
+    /** The wake word out of the box; the person can change it in Settings. */
+    const val DEFAULT_WAKE_WORD = "nivaro"
+    private const val KEY_WAKE_WORD = "wake_word"
+
+    /** Lowercase, no punctuation, one space between words. Blank means the default. */
+    fun cleanWakeWord(raw: String?): String {
+        val clean = (raw ?: "")
+            .lowercase()
+            .replace(Regex("[.,!?;:\\\"'’“”()\\[\\]{}<>|/\\\\_*#\\-–—]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return clean.ifEmpty { DEFAULT_WAKE_WORD }.take(60)
+    }
+
+    /** The configured wake word, normalized for matching. */
+    fun wakeWord(ctx: Context): String =
+        cleanWakeWord(ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString(KEY_WAKE_WORD, null))
+
+    /** The wake word as a person reads it ("Hey Jarvis", "Nivaro"). */
+    fun wakeDisplay(ctx: Context): String =
+        wakeWord(ctx).split(" ").joinToString(" ") { part ->
+            if (part.isEmpty()) part else part.replaceFirstChar { it.titlecase() }
+        }
+
+    fun setWakeWord(ctx: Context, raw: String) {
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+            .putString(KEY_WAKE_WORD, cleanWakeWord(raw)).apply()
+    }
+
     /**
      * What this device should connect to.
      *
@@ -161,21 +190,6 @@ object NickPrefs {
             .getLong("awake_ms", 30_000L)
             .coerceIn(10_000L, 300_000L)
 
-    /**
-     * The on-device wake word, on unless it is switched off.
-     *
-     * It costs nothing when it is not listening, it works in a tunnel, it has no quota, and
-     * the only reason to turn it off is a phone on which the model refuses to load — in
-     * which case the app falls back to the recogniser path by itself.
-     */
-    /**
-     * Say one word when the name is called on its own.
-     *
-     * "Nick" with no sentence after it is a question, and an assistant that answers a
-     * question with silence is what makes people stop calling. Only the bare name is
-     * answered: a full command is acknowledged by the tone, never by talking over the
-     * person who is still speaking.
-     */
     /* ---------------------------------------------------------------- live mode */
 
     /**

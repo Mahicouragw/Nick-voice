@@ -58,26 +58,16 @@ object WakeEars {
     private const val CHUNK = 3_200 // 200 ms of 16 kHz mono, the size Vosk likes best
 
     /**
-     * Grammar mode is the difference between a keyword spotter and a dictation engine.
-     *
-     * The whole Tamil-Nadu-sized vocabulary of English is replaced by three entries, so
-     * the search space is tiny (fast, low battery), unrelated speech is rejected instead of
-     * being transcribed, and "nike" is accepted because that is what an Indian-English
-     * recogniser returns for "Nick". `[unk]` is mandatory in Vosk's grammar mode: without
-     * it any non-grammar audio wedges the search and the recogniser stops answering.
+     * A grammar of the configured phrase and "unknown". Built from the wake word in
+     * Settings (default "nivaro"), so the engine can hear any phrase the person chooses.
      */
-    /**
-     * One word, and "unknown".
-     *
-     * The grammar used to carry "hey nick", "ok nick", "nike", "nikki" and "nik" as well, and
-     * that is a *description of the net that caught the wrong things*: a grammar-constrained
-     * decoder must return one of its entries, so every extra spelling was another word the
-     * engine was allowed to hear in the room. The user asked for one wake phrase, exactly, and a
-     * grammar of one is the only way an acoustic engine can agree to that. "nike"/"nik" are no
-     * longer options, so the recogniser can no longer produce them, so they can no longer wake
-     * him.
-     */
-    private val GRAMMAR = """["nivaro", "[unk]"]"""
+    private const val GRAMMAR = """["nivaro", "[unk]"]"""
+
+    fun grammar(phrase: String): String {
+        val clean = NickPrefs.cleanWakeWord(phrase)
+        if (clean == WakeEngine.PHRASE) return GRAMMAR
+        return org.json.JSONArray().put(clean).put("[unk]").toString()
+    }
 
     /**
      * How sure the engine has to be, and how loud the room had to be.
@@ -212,7 +202,7 @@ object WakeEars {
             var recognizer: Recognizer? = null
             var record: AudioRecord? = null
             try {
-                recognizer = build(m)
+                recognizer = build(m, NickPrefs.wakeWord(ctx))
                 /**
                  * One microphone, opened once, and kept open.
                  *
@@ -298,18 +288,14 @@ object WakeEars {
                         if (final.isNotEmpty()) {
                             /**
                              * A final result is the engine committing to a word — and this is
-                             * where a strict wake word is possible at all. Three conditions,
-                             * all required: the utterance is exactly one word, that word is
-                             * "nick" with the right spelling, the model is sure of it, and the
-                             * room was loud enough for somebody to have spoken.
-                             *
-                             * Partial results used to fire the wake word as soon as a syllable
-                             * looked close, which is why "yes" and background noise could wake
-                             * him: the decoder had not finished deciding.
+                             * where a strict wake word is possible at all: the utterance must
+                             * be the configured phrase, the model must be sure of it, and the
+                             * room was loud enough for somebody to have spoken. Partials are
+                             * traced, never obeyed.
                              */
                             val (word, conf) = firstWord(final)
                             val loud = peak >= MIN_PEAK
-                            val exact = word.equals(WakeEngine.PHRASE, ignoreCase = true)
+                            val exact = word.equals(NickPrefs.wakeWord(ctx), ignoreCase = true)
                             val sure = conf >= MIN_CONFIDENCE
                             val sounding = final.contains("\"text\"")
                             peak = 0.0
@@ -381,22 +367,29 @@ object WakeEars {
     }
 
     /**
-     * The first word of a final result and the model's confidence in it.
+     * The words of a final result and the model's lowest confidence in them.
      *
      * Vosk with `setWords(true)` answers `{"result":[{"conf":0.97,"word":"nick",…}]}`. The
-     * confidence is the only honest signal available for "did you mean it", and a result with
-     * more than one word is a sentence, not a name.
+     * confidence is the only honest signal available for "did you mean it", and the words
+     * joined with spaces are compared exactly with the configured wake phrase.
      */
     private fun firstWord(json: String): Pair<String, Double> = runCatching {
         val result = JSONObject(json).optJSONArray("result") ?: return@runCatching "" to 0.0
-        if (result.length() != 1) return@runCatching "" to 0.0
-        val item = result.getJSONObject(0)
-        item.optString("word", "").trim() to item.optDouble("conf", 0.0)
+        if (result.length() == 0) return@runCatching "" to 0.0
+        val parts = mutableListOf<String>()
+        var minConf = 1.0
+        for (i in 0 until result.length()) {
+            val item = result.getJSONObject(i)
+            val w = item.optString("word", "").trim()
+            if (w.isNotEmpty()) parts.add(w)
+            minConf = minOf(minConf, item.optDouble("conf", 0.0))
+        }
+        parts.joinToString(" ") to minConf
     }.getOrDefault("" to 0.0)
 
     /** Grammar mode, with a plain recogniser as the fallback if the model refuses it. */
-    private fun build(m: Model): Recognizer = try {
-        Recognizer(m, RATE.toFloat(), GRAMMAR).apply {
+    private fun build(m: Model, phrase: String): Recognizer = try {
+        Recognizer(m, RATE.toFloat(), grammar(phrase)).apply {
             // the confidence of the chosen word is the difference between "it heard something"
             // and "it heard the name"
             setWords(true)
