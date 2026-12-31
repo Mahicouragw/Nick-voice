@@ -30,6 +30,7 @@ import {
   detectProvider,
   modelFor,
   preferredModel,
+  transcribeAny,
   useModel,
   workingModel,
   workingProviderId,
@@ -1182,6 +1183,30 @@ app.delete('/api/keys/:id', async (req, res) => {
   keyBag = await loadKeys();
   res.json({ ok: true });
 });
+
+/**
+ * Online wake word: one short WAV clip in, one transcript out.
+ *
+ * The Android app records with AudioRecord (no system chime) and posts a clip only when
+ * somebody speaks. This route asks a speech-to-text provider for the words. Groq's
+ * whisper-large-v3-turbo is free and fast; it is required only for wake detection, never
+ * for a command capture, which still uses the phone's own recogniser.
+ */
+app.post(
+  '/api/transcribe',
+  express.raw({ type: ['audio/wav', 'audio/x-wav', 'application/octet-stream'], limit: '2mb' }),
+  async (req, res) => {
+    const audio = req.body as Buffer;
+    if (!audio || !audio.length) return res.status(400).json({ error: 'audio required' });
+    const providers = configuredProviders();
+    try {
+      const { text, provider } = await transcribeAny(providers, new Uint8Array(audio), 'audio/wav');
+      res.json({ text, provider: provider.id });
+    } catch (err) {
+      res.status(503).json({ error: (err as Error).message });
+    }
+  },
+);
 
 app.post('/api/vision', async (req, res) => {
   const { image, prompt } = req.body as { image?: string; prompt?: string };

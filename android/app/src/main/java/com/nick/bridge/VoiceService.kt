@@ -528,19 +528,22 @@ class VoiceService : Service() {
 
             // 3. waiting for the phrase, and the engine is not hearing anything at all
             if (!busy && !speaking && state == State.IDLE_WAKE_LISTENING) {
-                val deaf = if (useLocalEars()) {
-                    !WakeEars.engineActive() || Wake.silentFor() > 6_000
+                val quietEars = useLocalEars()
+                val awake = if (WakeEngine.onDevice(this)) WakeEars.engineActive() else WakeCloud.engineActive()
+                val deaf = if (quietEars) {
+                    !awake || Wake.silentFor() > 6_000
                 } else {
                     val since = if (sessionReadyAt > 0) sessionReadyAt else startAt
                     now - since > 25_000
                 }
                 if (deaf) {
                     Wake.interrupted(
-                        if (useLocalEars()) "no audio for ${Wake.silentFor() / 1000}s"
+                        if (quietEars) "no audio for ${Wake.silentFor() / 1000}s"
                         else "the speech service has been silent for ${(now - (if (sessionReadyAt > 0) sessionReadyAt else startAt)) / 1000}s",
                     )
-                    if (useLocalEars()) {
+                    if (quietEars) {
                         WakeEars.pause()
+                        WakeCloud.pause()
                         armLocal()
                     } else {
                         discarding()
@@ -690,6 +693,7 @@ class VoiceService : Service() {
         runCatching { tts?.stop(); tts?.shutdown() }
         Sounds.release()
         WakeEars.stop()
+        WakeCloud.stop()
         // the phone killed us, or it was asked to: come back if the person still wants ears
         VoiceRestart.schedule(this, 5_000)
         io.shutdownNow()
@@ -748,14 +752,21 @@ class VoiceService : Service() {
      * hearing. This is what the notification is allowed to describe as "Listening".
      */
     private fun captureAlive(): Boolean {
-        if (WakeEars.engineActive()) return Wake.alive()
+        if (WakeEars.engineActive() || WakeCloud.engineActive()) return Wake.alive()
         val ready = sessionReadyAt
         return ready > 0 && System.currentTimeMillis() - ready < 20_000
     }
 
-    /** Can the bundled offline engine hear the phrase at all? See [WakeEngine]. */
+    /**
+     * Quiet ears: the on-device model when it has the phrase, otherwise the online spotter.
+     *
+     * Both drive AudioRecord, which makes no sound. The phone's SpeechRecognizer plays a
+     * chime on every start, so it is never used as a hot wake loop; it is only the fallback
+     * when the person switched the quiet ears off.
+     */
     private fun useLocalEars(): Boolean =
-        NickPrefs.wakeRequired(this) && NickPrefs.localEars(this) && WakeEngine.onDevice(this) &&
+        NickPrefs.wakeRequired(this) && NickPrefs.localEars(this) &&
+            (WakeEngine.onDevice(this) || WakeCloud.available(this)) &&
             !localFallback && !speaking && !busy
 
     /* -------------------------------------------------------- the one pipeline */
@@ -799,6 +810,7 @@ class VoiceService : Service() {
         setState(State.EXACT_WAKE_DETECTED)
         // one owner at a time: the phrase engine lets go *before* the command engine asks
         WakeEars.pause()
+        WakeCloud.pause()
         runCatching { recognizer?.cancel() }
         acknowledgeNow()
     }
@@ -1161,24 +1173,43 @@ class VoiceService : Service() {
     }
 
     /**
-     * On-device phrase listening.
+     * Quiet phrase listening: no system recogniser, so no chime.
      *
-     * Only used when the bundled model's own lexicon contains the phrase (see [WakeEngine]) —
-     * an engine that cannot pronounce the word must not be described as listening for it.
+     * The bundled model is used when its lexicon actually contains the phrase (see [WakeEngine])
+     * — the default "Nivaro" is not in that lexicon, so in practice this is the online spotter:
+     * AudioRecord on the phone for loudness, and one short clip sent to the server only when
+     * somebody speaks. Any wake word works, in any language, with no sound from the phone.
      */
     private fun armLocal() {
         if (!keepListening || busy || speaking || NickPrefs.micMuted(this)) return
         if (state != State.IDLE_WAKE_LISTENING) setState(State.IDLE_WAKE_LISTENING)
-        note("waiting for \"${NickPrefs.wakeDisplay(this)}\" (on-device)")
-        main.postDelayed({
-            if (keepListening && !busy && !speaking && !WakeEars.ready && !localFallback) {
-                localFallback = true
-                Wake.interrupted("the on-device model did not load")
-                note("on-device model unavailable — using the phone's speech service")
-                wakeSession("model unavailable")
-            }
-        }, 6_000)
-        WakeEars.start(this) { onWakeDetected("on-device spotter") }
+        if (WakeEngine.onDevice(this)) {
+            note("waiting for \"${NickPrefs.wakeDisplay(this)}\" (on-device)")
+            main.postDelayed({
+                if (keepListening && !busy && !speaking && !WakeEars.ready && !localFallback) {
+                    localFallback = true
+                    Wake.interrupted("the on-device model did not load")
+                    note("on-device model unavailable — using the online spotter")
+                    armCloud()
+                }
+            }, 6_000)
+            WakeEars.start(this) { onWakeDetected("on-device spotter") }
+            return
+        }
+        armCloud()
+    }
+
+    /** Online phrase listening through AudioRecord + the server's speech-to-text. */
+    private fun armCloud() {
+        if (!keepListening || busy || speaking || NickPrefs.micMuted(this)) return
+        if (!WakeCloud.available(this)) {
+            note("online wake needs the server — or tap the microphone button")
+            wakeSession("no server for online wake")
+            return
+        }
+        if (state != State.IDLE_WAKE_LISTENING) setState(State.IDLE_WAKE_LISTENING)
+        note("waiting for \"${NickPrefs.wakeDisplay(this)}\" (online)")
+        WakeCloud.start(this) { command -> onWakeDetected("online spotter", command) }
     }
 
     /**
@@ -1339,9 +1370,13 @@ class VoiceService : Service() {
         // every transition, timestamped, for the panel and for logcat
         Wake.log("state → ${next.name.lowercase()}")
         diag = "${next.name.lowercase()} · $diag".take(120)
-        if (NickPrefs.localEars(this) && WakeEars.installed(this)) {
-            stats = (if (WakeEars.ready) "on-device · ${WakeEars.diag}" else "on-device · loading") +
-                " · tries $tries · last $lastErr"
+        if (NickPrefs.localEars(this)) {
+            val engine = when {
+                WakeEars.ready || WakeEars.engineActive() -> "on-device · ${WakeEars.diag}"
+                WakeCloud.ready || WakeCloud.engineActive() -> "online · ${WakeCloud.diag}"
+                else -> ""
+            }
+            if (engine.isNotEmpty()) stats = "$engine · tries $tries · last $lastErr"
         }
     }
 
@@ -1403,6 +1438,7 @@ class VoiceService : Service() {
     private fun applyMicMute() {
         if (NickPrefs.micMuted(this)) {
             WakeEars.pause()
+            WakeCloud.pause()
             discarding()
             setState(State.MICROPHONE_OFF)
             note("microphone off — turn it on in Live")
@@ -1487,6 +1523,7 @@ class VoiceService : Service() {
         setState(State.EXACT_WAKE_DETECTED)
         Wake.stage(Wake.Stage.WAKE, "the microphone was pressed")
         WakeEars.pause()
+        WakeCloud.pause()
         main.postDelayed({
             if (keepListening && pressNow) startCommandCapture("pressed")
         }, 120)
@@ -2069,6 +2106,7 @@ class VoiceService : Service() {
         // Nick must never be the thing he hears next: the spotter lets go of the
         // microphone for the length of the answer, and the recogniser never runs then.
         WakeEars.pause()
+        WakeCloud.pause()
         // The language of the *answer*: a Telugu question answered in Telugu gets a Telugu
         // voice, and an English one gets English, in the same conversation.
         /**

@@ -325,12 +325,12 @@ class SettingsActivity : AppCompatActivity() {
             android.widget.TextView(this).apply {
                 val name = NickPrefs.wakeDisplay(this@SettingsActivity)
                 text = when {
-                    !WakeEars.installed(this@SettingsActivity) ->
-                        "This build has no offline model — the phone's own speech service hears \"$name\" in any language."
-                    NickPrefs.wakeWord(this@SettingsActivity) != WakeEngine.PHRASE ->
-                        "The custom wake word \"$name\" is heard by the phone's speech service (online, works in any language). The offline model only knows \"Nivaro\"."
-                    else -> "Hears \"$name\" on the phone itself: offline, no account, no quota. " +
+                    WakeEngine.onDevice(this@SettingsActivity) ->
+                        "Hears \"$name\" on the phone itself: offline, no account, no quota. " +
                         if (WakeEars.ready) "Ready." else "Loading the model…"
+                    NickPrefs.wakeWord(this@SettingsActivity) != WakeEngine.PHRASE ->
+                        "The custom wake word \"$name\" is heard by online speech-to-text on your server (needs internet; works in any language). No sound plays while it waits."
+                    else -> "Online speech-to-text hears \"$name\" on your server (needs internet; no sound while it waits)."
                 }
                 textSize = 12f
                 setPadding(0, 0, 0, 10)

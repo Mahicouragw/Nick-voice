@@ -43,12 +43,14 @@ object Doctor {
             " · acknowledgement " + if (NickPrefs.speakAck(ctx)) "spoken" else "silent")
         log(Wake.summary())
         Wake.recent(14).forEach { log("  $it") }
+        log("wake engine: " + WakeEngine.describe(ctx))
         log(
-            "on-device ears: " + when {
-                !WakeEars.installed(ctx) -> "no model in this build"
-                !NickPrefs.localEars(ctx) -> "switched off"
-                WakeEars.ready -> "ready · ${WakeEars.diag} · heard: \"${WakeEars.heard}\""
-                else -> WakeEars.diag
+            "quiet ears: " + when {
+                !NickPrefs.localEars(ctx) -> "switched off — the phone's speech service is used (it chimes)"
+                WakeEngine.onDevice(ctx) ->
+                    if (WakeEars.ready) "on-device ready · ${WakeEars.diag}" else "on-device · ${WakeEars.diag}"
+                WakeCloud.ready || WakeCloud.engineActive() -> "online · ${WakeCloud.diag} · heard: \"${WakeCloud.heard}\""
+                else -> WakeCloud.diag
             },
         )
 

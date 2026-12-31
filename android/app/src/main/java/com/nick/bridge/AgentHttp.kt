@@ -156,6 +156,35 @@ object AgentHttp {
         }
     }
 
+    /**
+     * Ask the server to turn one short WAV clip into words for the online wake word.
+     *
+     * Returns null when the request failed (no network, no speech key); an empty string is a
+     * successful answer that contained no words, which is different and must not trigger a
+     * back-off. Short timeouts on purpose: the wake loop is waiting on this.
+     */
+    fun transcribe(base: String, wav: ByteArray): String? {
+        val http = OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
+            .build()
+        return try {
+            val request = Request.Builder()
+                .url("$base/api/transcribe")
+                .post(wav.toRequestBody("audio/wav".toMediaType()))
+                .build()
+            http.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                val body = response.body?.string().orEmpty()
+                if (body.isBlank()) return ""
+                JSONObject(body).optString("text", "").trim()
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /** Stop whatever is running in this session. */
     fun stop(base: String, session: String?): Result<Unit> = runCatching {
         val request = Request.Builder()

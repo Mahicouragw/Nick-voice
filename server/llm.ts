@@ -641,3 +641,91 @@ export async function describeImage(
   }
   throw new LlmError(`${cfg.label} could not describe the picture — ${failures.join(' · ')}`);
 }
+
+/* ------------------------------------------------------- speech to text (wake word) */
+
+/**
+ * Turn one short audio clip into words, for the online wake word.
+ *
+ * The Android app cannot use its own `SpeechRecognizer` for a hot wake loop: every start
+ * plays the phone's two-tone chime, and restarting it after each silent timeout is the
+ * endless "tidin, tidin" the person reported. It records with `AudioRecord` instead and
+ * sends a clip here only when somebody speaks.
+ *
+ * Groq is asked first (`whisper-large-v3-turbo`, free and very fast). A Gemini key also
+ * works — its flash models accept audio inline — so a deployment with only one of the two
+ * keys still has an online wake word. No key at all is a clear error, not a silent loop.
+ */
+export async function transcribeAny(
+  providers: ProviderConfig[],
+  audio: Uint8Array,
+  mime = 'audio/wav',
+): Promise<{ text: string; provider: ProviderConfig }> {
+  const capable = providers.filter((p) => p.id === 'groq' || p.id === 'gemini');
+  if (!capable.length) {
+    throw new LlmError(
+      'no speech key for the wake word — add a free Groq or Gemini key in Settings → Keys',
+    );
+  }
+  const failures: string[] = [];
+  for (const cfg of capable) {
+    try {
+      if (cfg.id === 'groq') {
+        const form = new FormData();
+        form.append('file', new Blob([audio as unknown as BlobPart], { type: mime }), 'wake.wav');
+        form.append('model', process.env.GROQ_STT_MODEL || 'whisper-large-v3-turbo');
+        form.append('response_format', 'json');
+        const res = await fetch(`${cfg.baseUrl}/audio/transcriptions`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${cfg.apiKey}` },
+          body: form,
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (!res.ok) {
+          const body = await res.text().catch(() => '');
+          throw new LlmError(`${cfg.label} ${res.status}: ${body.slice(0, 180) || res.statusText}`);
+        }
+        const data = (await res.json()) as any;
+        return { text: String(data?.text ?? '').trim(), provider: cfg };
+      }
+      // Gemini: the flash models accept audio inline and answer with the transcript.
+      const model = modelFor(cfg).replace(/^models\//, '');
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  {
+                    text:
+                      'Transcribe this short audio clip exactly as spoken. Return only the words, ' +
+                      'with no quotes, labels or commentary. If there is no clear speech, return an empty string.',
+                  },
+                  { inline_data: { mime_type: mime, data: Buffer.from(audio).toString('base64') } },
+                ],
+              },
+            ],
+            generationConfig: { temperature: 0 },
+          }),
+          signal: AbortSignal.timeout(15_000),
+        },
+      );
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        throw new LlmError(`${cfg.label} ${res.status}: ${body.slice(0, 180) || res.statusText}`);
+      }
+      const data = (await res.json()) as any;
+      const parts = data?.candidates?.[0]?.content?.parts;
+      const text = Array.isArray(parts)
+        ? parts.map((p: any) => String(p?.text ?? '')).join(' ').trim()
+        : '';
+      return { text: text.replace(/^["'`]+|["'`]+$/g, '').trim(), provider: cfg };
+    } catch (err) {
+      failures.push(`${cfg.label}: ${(err as Error).message}`);
+    }
+  }
+  throw new LlmError(failures.join(' · '));
+}

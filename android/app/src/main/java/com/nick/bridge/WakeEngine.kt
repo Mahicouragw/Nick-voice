@@ -65,11 +65,10 @@ object WakeEngine {
     fun describe(ctx: Context): String {
         val phrase = phrase(ctx)
         return when {
-            phrase != PHRASE && WakeEars.installed(ctx) ->
-                "phrase engine: phone speech service (custom wake word \"$phrase\")"
-            !WakeEars.installed(ctx) -> "phrase engine: phone speech service (no offline model in this build)"
-            lexiconHasPhrase(ctx, phrase) -> "phrase engine: on-device model (lexicon has \"$phrase\")"
-            else -> "phrase engine: phone speech service (the offline model's lexicon has no \"$phrase\")"
+            onDevice(ctx) -> "phrase engine: on-device model (lexicon has \"$phrase\")"
+            WakeCloud.available(ctx) ->
+                "phrase engine: online speech-to-text (\"$phrase\", silent — no phone chime)"
+            else -> "phrase engine: phone speech service (no server for online wake)"
         }
     }
 }

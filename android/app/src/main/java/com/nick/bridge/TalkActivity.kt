@@ -302,8 +302,9 @@ class TalkActivity : AppCompatActivity() {
         } else {
             "connected · session ${session?.take(6)}…"
         }
-        // a conversation screen that needs a tap before every sentence is not a
-        // conversation. If the phone is attached and the mic is allowed, start.
+        // One tap = one sentence. Opening this screen must never start a listening loop:
+        // every start makes the phone's speech service play its "tidin" chime, and a silent
+        // room made that chime repeat forever while the person read or watched videos.
         if (live) {
             /**
              * Live is on: the *service* holds the microphone, from any app.
@@ -320,11 +321,11 @@ class TalkActivity : AppCompatActivity() {
                 runCatching { VoiceService.start(this) }
             }
             status.text = "live · listening for \"${NickPrefs.wakeDisplay(this)}\" — works in other apps too"
-        } else if (!session.isNullOrBlank() && !wantListening && !busy &&
-            !VoiceService.running &&
-            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        ) {
-            startListening()
+        } else {
+            wantListening = false
+            stopListening()
+            mic.text = "🎤 Tap and speak"
+            if (!session.isNullOrBlank()) status.text = "ready · tap 🎤 to speak"
         }
     }
 
@@ -352,15 +353,27 @@ class TalkActivity : AppCompatActivity() {
         }
     }
 
-    /** After Nick finishes a sentence, the mic comes back without a tap. */
+    /** After Nick finishes a sentence, wait for the next tap — never reopen the mic by itself. */
     private fun resumeAfterSpeaking() {
-        if (live && !NickPrefs.handsFree(this)) {
-            wantListening = false
-            runOnUiThread { liveTalk.text = "🎤 Tap to speak" }
-            return
+        wantListening = false
+        runOnUiThread {
+            runCatching { recognizer?.cancel() }
+            if (::mic.isInitialized) mic.text = "🎤 Tap and speak"
+            if (::liveTalk.isInitialized) liveTalk.text = "🎤 Tap to speak"
         }
-        if (!wantListening || busy) return
-        runOnUiThread { runCatching { recognizer?.cancel(); recognizer?.startListening(intent()) } }
+    }
+
+    /** Leaving this screen must close its microphone: no listening or chimes in the background. */
+    override fun onPause() {
+        if (!live) {
+            wantListening = false
+            runCatching { recognizer?.cancel() }
+            runCatching { recognizer?.setRecognitionListener(null) }
+            runCatching { recognizer?.destroy() }
+            recognizer = null
+            if (::mic.isInitialized) mic.text = "🎤 Tap and speak"
+        }
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -411,8 +424,10 @@ class TalkActivity : AppCompatActivity() {
 
     private fun stopListening() {
         wantListening = false
-        runCatching { recognizer?.stopListening() }
-        mic.text = "🎤 Tap and speak"
+        // cancel(), not stopListening(): it ends the session at once instead of waiting
+        // for a final transcript, so the recogniser is not left open after a press
+        runCatching { recognizer?.cancel() }
+        if (::mic.isInitialized) mic.text = "🎤 Tap and speak"
         if (!busy) status.text = "idle"
     }
 
@@ -449,12 +464,15 @@ class TalkActivity : AppCompatActivity() {
         SpeechRecognizer.createSpeechRecognizer(this).apply {
             setRecognitionListener(object : RecognitionListener {
                 override fun onPartialResults(partialResults: Bundle?) {
+                    if (!alive || isFinishing || isDestroyed) return
+                    if (recognizer == null) return
                     val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                     if (!text.isNullOrBlank()) status.text = "“$text”"
                 }
 
                 override fun onResults(results: Bundle?) {
                     if (!alive || isFinishing || isDestroyed) return
+                    if (recognizer == null) return
                     val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()?.trim()
                     // the script is the honest signal: Telugu in, Telugu out, from now on
@@ -474,22 +492,17 @@ class TalkActivity : AppCompatActivity() {
 
                 override fun onError(error: Int) {
                     if (!alive || isFinishing || isDestroyed) return
+                    if (recognizer == null) return
                     // silence and noise are normal; being denied is not
                     when (error) {
                         SpeechRecognizer.ERROR_NO_MATCH,
                         SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                            /**
-                             * Nothing understood in this language: ask the next one.
-                             *
-                             * A Telugu sentence spoken into an English recogniser comes back
-                             * as nothing at all — or as invented English. Rotating on the
-                             * silence is what turns "Auto" from a label into a behaviour.
-                             */
+                            // Nothing understood: try the next language on the next tap.
                             if (Voice.choice(this@TalkActivity) == Voice.Choice.AUTO && pinnedLang == null) {
                                 autoAt = (autoAt + 1) % AUTO_LANGS.size
-                                status.text = "listening in ${AUTO_LANGS[autoAt]}"
                             }
-                            restartIfWanted()
+                            stopListening()
+                            status.text = "did not hear you — tap 🎤 to speak"
                         }
 
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
@@ -498,11 +511,14 @@ class TalkActivity : AppCompatActivity() {
                             status.text = "microphone permission is off — Settings → Access → Microphone"
                         }
 
-                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> restartIfWanted()
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+                            stopListening()
+                            status.text = "microphone busy — tap 🎤 to speak"
+                        }
 
                         else -> {
-                            status.text = "speech error $error"
-                            restartIfWanted()
+                            stopListening()
+                            status.text = "speech error $error — tap 🎤 to try again"
                         }
                     }
                 }
@@ -527,39 +543,27 @@ class TalkActivity : AppCompatActivity() {
         }
 
     /**
-     * Come back to listening after a run or a reply, without a tap.
+     * Ready for the next sentence — by a tap, never by reopening the microphone.
      *
-     * restartIfWanted() respects a deliberate stop; this one is the opposite: the
-     * conversation is supposed to continue, so the mic opens again by itself.
+     * This screen used to re-arm its recogniser after every reply and after every silent
+     * timeout. Each start made the phone's speech service play its chime, so a quiet room
+     * produced an endless "tidin, tidin" and the activity kept holding the microphone in
+     * the background. One tap is one sentence; the wake word belongs to the service.
      */
     private fun resumeListening() {
         if (busy || base == null) return
-        // Live mode is hands-free: it listens again by itself, like a person who is
-        // still in the conversation. The press-to-talk bubble is the quiet option.
-        if (live && !NickPrefs.handsFree(this)) {
-            wantListening = false
-            mic.text = "🎤 Tap and speak"
-            runOnUiThread { liveTalk.text = "🎤 Tap to speak" }
-            status.text = "ready · press 🎤 when you want to say something"
-            return
+        wantListening = false
+        runOnUiThread {
+            runCatching { recognizer?.cancel() }
+            if (::mic.isInitialized) mic.text = "🎤 Tap and speak"
+            if (::liveTalk.isInitialized) liveTalk.text = "🎤 Tap to speak"
+            status.text = "ready · tap 🎤 to speak"
         }
-        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            status.text = "microphone permission is off — Settings → Access → Microphone"
-            return
-        }
-        if (recognizer == null) recognizer = buildRecognizer()
-        wantListening = true
-        mic.text = "⏹ Listening — tap to stop"
-        status.text = "listening…"
-        runCatching { recognizer?.cancel(); recognizer?.startListening(intent()) }
-            .onFailure { status.text = "microphone: ${it.message}" }
     }
 
+    /** Never auto-restart: a repeated start is the chime loop. Stop and wait for a tap. */
     private fun restartIfWanted() {
-        if (live && !NickPrefs.handsFree(this)) return
-        if (!wantListening || busy) return
-        // the recogniser ends after every sentence; that is not a reason to stop
-        runCatching { recognizer?.cancel(); recognizer?.startListening(intent()) }
+        stopListening()
     }
 
     /* -------------------------------------------------------------------- run */

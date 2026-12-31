@@ -29,3 +29,35 @@ test('the Android bridge reads the wake word from Settings and keeps the request
   assert.match(service, /wake = NickPrefs\.wakeWord\(this\)/, 'the judge uses the configured word');
   assert.match(service, /NickPrefs\.wakeRequired\(this\)/, 'the "wake word required" switch is honoured');
 });
+
+test('the listening loop cannot chime forever: one tap is one sentence', async () => {
+  const talk = await readFile('android/app/src/main/java/com/nick/bridge/TalkActivity.kt', 'utf8');
+  // no automatic listening when the screen opens, and no restart after a silent timeout
+  const restart = talk.slice(talk.indexOf('private fun restartIfWanted()'), talk.indexOf('/* -------------------------------------------------------------------- run */'));
+  assert.ok(!/startListening/.test(restart), 'a failed or silent session never restarts by itself');
+  assert.match(restart, /stopListening\(\)/, 'it stops and waits for the next tap');
+  const resume = talk.slice(talk.indexOf('private fun resumeListening()'), talk.indexOf('private fun restartIfWanted()'));
+  assert.ok(!/startListening/.test(resume), 'after a reply the mic waits for a tap');
+  const after = talk.slice(talk.indexOf('private fun resumeAfterSpeaking()'), talk.indexOf('override fun onPause()'));
+  assert.ok(!/startListening/.test(after), 'after speech the mic waits for a tap');
+  assert.match(talk, /override fun onPause\(\)/, 'leaving the screen closes its microphone');
+  const pause = talk.slice(talk.indexOf('override fun onPause()'), talk.indexOf('override fun onDestroy()'));
+  assert.match(pause, /recognizer\?\.cancel\(\)/, 'the screen recogniser is cancelled in the background');
+});
+
+test('the wake word listener uses AudioRecord or the model, never the chime loop', async () => {
+  const cloud = await readFile('android/app/src/main/java/com/nick/bridge/WakeCloud.kt', 'utf8');
+  const service = await readFile('android/app/src/main/java/com/nick/bridge/VoiceService.kt', 'utf8');
+  const server = await readFile('server/index.ts', 'utf8');
+  const llm = await readFile('server/llm.ts', 'utf8');
+
+  assert.match(cloud, /AudioRecord\(/, 'the online wake loop records directly, with no system recogniser chime');
+  assert.ok(!/createSpeechRecognizer|startListening/.test(cloud), 'it never starts the phone speech service');
+  assert.match(cloud, /WakeWord\.wakeAtFront\(text, wake\)/, 'the same strict wake-word rule decides');
+  assert.match(cloud, /Wake\.frame\(\)/, 'audio frames are counted, so the watchdog can tell it is alive');
+  assert.match(service, /WakeCloud\.start\(this\)/, 'the service arms the silent online spotter');
+  assert.match(service, /WakeCloud\.pause\(\)/, 'and releases it before a command or speech');
+  assert.match(server, /'\/api\/transcribe'/, 'the server offers one short transcription');
+  assert.match(llm, /whisper-large-v3-turbo/, 'Groq Whisper is the speech-to-text model');
+  assert.match(llm, /inline_data/, 'and a Gemini key can transcribe the clip too');
+});
