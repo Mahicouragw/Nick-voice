@@ -20,6 +20,12 @@ object Voice {
         TE("te-IN", "తెలుగు — Telugu"),
         HI("hi-IN", "हिन्दी — Hindi"),
         EN("en-IN", "English"),
+        TA("ta-IN", "தமிழ் — Tamil"),
+        KN("kn-IN", "ಕನ್ನಡ — Kannada"),
+        ML("ml-IN", "മലയാളം — Malayalam"),
+        BN("bn-IN", "বাংলা — Bengali"),
+        MR("mr-IN", "मराठी — Marathi"),
+        UR("ur-IN", "اردو — Urdu"),
         ;
 
         companion object {
