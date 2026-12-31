@@ -529,7 +529,7 @@ class VoiceService : Service() {
             // 3. waiting for the phrase, and the engine is not hearing anything at all
             if (!busy && !speaking && state == State.IDLE_WAKE_LISTENING) {
                 val quietEars = useLocalEars()
-                val awake = if (WakeEngine.onDevice(this)) WakeEars.engineActive() else WakeCloud.engineActive()
+                val awake = if (WakeEngine.onDevice(this@VoiceService)) WakeEars.engineActive() else WakeCloud.engineActive()
                 val deaf = if (quietEars) {
                     !awake || Wake.silentFor() > 6_000
                 } else {
