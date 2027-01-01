@@ -102,7 +102,7 @@ class VoiceService : Service() {
         private const val ACK_DEADLINE_MS = 4_000L
 
         /** How long a command capture may run before it is a failure with a sentence. */
-        private const val COMMAND_TIMEOUT_MS = 35_000L
+        private const val COMMAND_TIMEOUT_MS = 20_000L
 
         /** The phrase, the acknowledgement, three tries, then the conversation ends. */
         private const val MAX_CAPTURE_ATTEMPTS = 3
@@ -2064,7 +2064,7 @@ class VoiceService : Service() {
              */
             if (pendingGoal == null) {
                 pendingGoal = goal
-                pendingGoalUntil = System.currentTimeMillis() + 60_000
+                pendingGoalUntil = System.currentTimeMillis() + 15_000
                 setState(State.COMMAND_INTERPRETATION)
                 note("waking the server for: $goal")
                 /**
@@ -2147,10 +2147,11 @@ class VoiceService : Service() {
         }
         if (System.currentTimeMillis() > pendingGoalUntil) {
             pendingGoal = null
-            setState(State.RECOVERING)
-            note("the server did not wake up")
-            speak("The server is still waking up. Say that again in a moment.")
-            resume()
+            // Do not drop the sentence: run it now even if the phone is not paired,
+            // so the question is still answered (the server uses its simulator).
+            // App actions will not reach the phone until the bridge connects.
+            note("running without the phone link")
+            run(goal)
             return
         }
         note("still waking the server… (${NickLink.current()})")
