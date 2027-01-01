@@ -264,7 +264,7 @@ class MainActivity : AppCompatActivity() {
     private fun accessibilityOn(): Boolean {
         if (NickAccessibilityService.instance != null) return true
         return runCatching {
-            val am = getSystemService(android.accessibility.AccessibilityManager::class.java)
+            val am = getSystemService(android.view.accessibility.AccessibilityManager::class.java)
             am != null && am.isEnabled &&
                 am.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
                     .any { it.resolveInfo?.serviceInfo?.packageName == packageName }

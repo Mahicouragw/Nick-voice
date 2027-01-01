@@ -378,13 +378,14 @@ object WakeCloud {
                         return@Thread
                     }
                 }
+                val said = text ?: return@Thread
                 if (!wanted || !running.get()) return@Thread
-                if (text.isBlank()) return@Thread
-                heard = text.take(60)
-                val (front, rest) = WakeWord.wakeNearFront(text, wake)
+                if (said.isBlank()) return@Thread
+                heard = said.take(60)
+                val (front, rest) = WakeWord.wakeNearFront(said, wake)
                 if (!front) {
-                    diag = "heard: \"${text.take(40)}\""
-                    Wake.rejected("not the phrase: \"${text.take(40)}\"")
+                    diag = "heard: \"${said.take(40)}\""
+                    Wake.rejected("not the phrase: \"${said.take(40)}\"")
                     return@Thread
                 }
                 val now = System.currentTimeMillis()
@@ -392,8 +393,8 @@ object WakeCloud {
                 lastDetection = now
                 val command = rest.trim().takeIf { it.isNotEmpty() && !WakeWord.isFiller(it) }
                 running.set(false)
-                diag = "heard: \"${text.take(60)}\"" + if (local) " (on-device)" else " (online)"
-                Wake.heard(text.take(60))
+                diag = "heard: \"${said.take(60)}\"" + if (local) " (on-device)" else " (online)"
+                Wake.heard(said.take(60))
                 Wake.detected("$wake (online)")
                 main.post { if (wanted) onWake?.invoke(command) }
             } catch (err: Throwable) {
