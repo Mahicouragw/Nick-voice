@@ -33,11 +33,13 @@ object WakeCloud {
     private const val FRAME_MS = 100
     private const val FRAME = RATE * FRAME_MS / 1000       // 1600 samples, 100 ms
     private const val PREROLL_FRAMES = 4                   // 400 ms before the voice starts
-    private const val WAKE_SILENCE_FRAMES = 10             // 1 s pause ends a wake sentence
-    private const val WAKE_MAX_FRAMES = 120                // 12 s: wake word plus a full question
+    private const val WAKE_SILENCE_FRAMES = 8              // 0.8 s pause ends a wake sentence
+    private const val WAKE_MAX_FRAMES = 80                 // 8 s: wake word plus a short request
     private const val COMMAND_SILENCE_FRAMES = 15          // 1.5 s pause ends a long command
     private const val COMMAND_MAX_MS = 30_000L             // a long question still fits
-    private const val SPEECH_PEAK = 0.02                   // a voice in the same room
+    private const val SPEECH_MIN = 0.008                   // a quiet voice, not only a loud one
+    private const val SPEECH_MAX = 0.025                   // never let a loud room raise the gate higher
+    private const val NOISE_START = 0.004                  // where the room noise estimate begins
     private const val RETRY_MS = 6_000L                    // pause uploads after a server error
     private const val DEBOUNCE_MS = 2_000L
 
@@ -159,6 +161,10 @@ object WakeCloud {
                     val pre = ArrayDeque<ShortArray>()
                     var utterance: MutableList<ShortArray>? = null
                     var silence = 0
+                    // The gate follows the room: a quiet phone hears a normal voice, and a
+                    // noisy room does not turn every sound into an upload. A fixed 0.02 was
+                    // too high for a short word said at arm's length on some phones.
+                    var noise = NOISE_START
 
                     while (running.get() && wanted) {
                         val n = mic.read(frame, 0, frame.size)
@@ -169,9 +175,12 @@ object WakeCloud {
                         }
                         Wake.frame()
                         val chunk = frame.copyOf(n)
-                        val loud = rms(chunk) >= SPEECH_PEAK
+                        val level = rms(chunk)
+                        val gate = (noise * 3.0).coerceIn(SPEECH_MIN, SPEECH_MAX)
+                        val loud = level >= gate
 
                         if (utterance == null) {
+                            if (!loud) noise = noise * 0.95 + level * 0.05
                             pre.addLast(chunk)
                             while (pre.size > PREROLL_FRAMES) pre.removeFirst()
                             if (loud) {
@@ -255,6 +264,7 @@ object WakeCloud {
                 var started = false
                 var silence = 0
                 var frames = 0
+                var noise = NOISE_START
                 while (capturingNow.get() && frames < maxFrames) {
                     val n = rec.read(frame, 0, frame.size)
                     if (n <= 0) {
@@ -264,8 +274,11 @@ object WakeCloud {
                     Wake.frame()
                     frames++
                     val chunk = frame.copyOf(n)
-                    val loud = rms(chunk) >= SPEECH_PEAK
+                    val level = rms(chunk)
+                    val gate = (noise * 3.0).coerceIn(SPEECH_MIN, SPEECH_MAX)
+                    val loud = level >= gate
                     if (!started) {
+                        if (!loud) noise = noise * 0.95 + level * 0.05
                         pre.addLast(chunk)
                         while (pre.size > PREROLL_FRAMES) pre.removeFirst()
                         if (loud) {
@@ -291,7 +304,7 @@ object WakeCloud {
                     return@Thread
                 }
                 val wav = wav(utterance)
-                val text = AgentHttp.transcribe(base, wav)
+                val text = AgentHttp.transcribe(base, wav, NickPrefs.wakeWord(app))
                 if (text == null) {
                     pauseUploadUntil = System.currentTimeMillis() + RETRY_MS
                     diag = "online command unavailable — tap 🎤 or retry shortly"
@@ -323,7 +336,7 @@ object WakeCloud {
         val wav = wav(frames)
         Thread({
             try {
-                val text = AgentHttp.transcribe(base, wav)
+                val text = AgentHttp.transcribe(base, wav, wake)
                 if (!wanted || !running.get()) return@Thread
                 if (text == null) {
                     pauseUploadUntil = System.currentTimeMillis() + RETRY_MS
@@ -332,7 +345,7 @@ object WakeCloud {
                 }
                 if (text.isBlank()) return@Thread
                 heard = text.take(60)
-                val (front, rest) = WakeWord.wakeAtFront(text, wake)
+                val (front, rest) = WakeWord.wakeNearFront(text, wake)
                 if (!front) {
                     diag = "heard: \"${text.take(40)}\""
                     Wake.rejected("not the phrase: \"${text.take(40)}\"")

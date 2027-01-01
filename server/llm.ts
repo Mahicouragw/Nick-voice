@@ -660,6 +660,8 @@ export async function transcribeAny(
   providers: ProviderConfig[],
   audio: Uint8Array,
   mime = 'audio/wav',
+  /** the wake name the phone is waiting for; only a transcription hint, never a filter */
+  hint = '',
 ): Promise<{ text: string; provider: ProviderConfig }> {
   const capable = providers.filter((p) => p.id === 'groq' || p.id === 'gemini');
   if (!capable.length) {
@@ -675,6 +677,7 @@ export async function transcribeAny(
         form.append('file', new Blob([audio as unknown as BlobPart], { type: mime }), 'wake.wav');
         form.append('model', process.env.GROQ_STT_MODEL || 'whisper-large-v3-turbo');
         form.append('response_format', 'json');
+        if (hint) form.append('prompt', `The speaker may say the name "${hint}" first.`);
         const res = await fetch(`${cfg.baseUrl}/audio/transcriptions`, {
           method: 'POST',
           headers: { authorization: `Bearer ${cfg.apiKey}` },
@@ -702,7 +705,8 @@ export async function transcribeAny(
                   {
                     text:
                       'Transcribe this short audio clip exactly as spoken. Return only the words, ' +
-                      'with no quotes, labels or commentary. If there is no clear speech, return an empty string.',
+                      'with no quotes, labels or commentary. If there is no clear speech, return an empty string.' +
+                      (hint ? ` The speaker may say the name "${hint}" first.` : ''),
                   },
                   { inline_data: { mime_type: mime, data: Buffer.from(audio).toString('base64') } },
                 ],

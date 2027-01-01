@@ -1199,8 +1199,12 @@ app.post(
     const audio = req.body as Buffer;
     if (!audio || !audio.length) return res.status(400).json({ error: 'audio required' });
     const providers = configuredProviders();
+    // The name the phone is listening for. It biases the transcription toward that
+    // spelling, so a short word said quietly on an Indian phone is not written as
+    // some other English word that merely sounds like it.
+    const wake = String((req.query as any)?.wake ?? '').trim().slice(0, 40);
     try {
-      const { text, provider } = await transcribeAny(providers, new Uint8Array(audio), 'audio/wav');
+      const { text, provider } = await transcribeAny(providers, new Uint8Array(audio), 'audio/wav', wake);
       res.json({ text, provider: provider.id });
     } catch (err) {
       res.status(503).json({ error: (err as Error).message });

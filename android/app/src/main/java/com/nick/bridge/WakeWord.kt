@@ -112,6 +112,27 @@ object WakeWord {
         return true to w.drop(key.size).joinToString(" ")
     }
 
+    /**
+     * For the online spotter only: the phrase at the front, or within the first two words.
+     *
+     * Whisper sometimes puts a filler or a misheard sound before a short name ("okay shop",
+     * "the shop"); the strict front rule then misses the name in a clip that was only sent
+     * because somebody spoke. The phone recogniser and the on-device model keep the strict
+     * [wakeAtFront] rule.
+     */
+    fun wakeNearFront(text: String, wake: String = NickPrefs.DEFAULT_WAKE_WORD, maxBefore: Int = 2): Pair<Boolean, String> {
+        val (front, rest) = wakeAtFront(text, wake)
+        if (front) return true to rest
+        val w = words(text)
+        val key = keyWords(wake)
+        if (w.isEmpty() || key.isEmpty() || w.size < key.size) return false to ""
+        val last = minOf(maxBefore, w.size - key.size)
+        for (i in 1..last) {
+            if (w.subList(i, i + key.size) == key) return true to w.drop(i + key.size).joinToString(" ")
+        }
+        return false to ""
+    }
+
     fun isFiller(text: String): Boolean {
         val w = words(text)
         if (w.isEmpty()) return true

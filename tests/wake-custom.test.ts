@@ -53,7 +53,7 @@ test('the wake word listener uses AudioRecord or the model, never the chime loop
 
   assert.match(cloud, /AudioRecord\(/, 'the online wake loop records directly, with no system recogniser chime');
   assert.ok(!/createSpeechRecognizer|startListening/.test(cloud), 'it never starts the phone speech service');
-  assert.match(cloud, /WakeWord\.wakeAtFront\(text, wake\)/, 'the same strict wake-word rule decides');
+  assert.match(cloud, /WakeWord\.wakeNearFront\(text, wake\)/, 'the online rule keeps the strict front match and allows a filler before the name');
   assert.match(cloud, /Wake\.frame\(\)/, 'audio frames are counted, so the watchdog can tell it is alive');
   assert.match(service, /WakeCloud\.start\(this\)/, 'the service arms the silent online spotter');
   assert.match(service, /WakeCloud\.pause\(\)/, 'and releases it before a command or speech');
@@ -80,4 +80,19 @@ test('a new wake word in Settings reopens the online loop instead of matching th
   assert.match(cloud, /activeKey == key/, 'the running loop is only reused for the same phrase and server');
   assert.match(cloud, /reopening for the new settings/, 'a changed phrase reopens the loop');
   assert.match(cloud, /Wake\.rejected\("not the phrase/, 'a wrong phrase is counted in diagnostics');
+});
+
+test('online speech-to-text is told the wake name, and a quiet voice still triggers it', async () => {
+  const cloud = await readFile('android/app/src/main/java/com/nick/bridge/WakeCloud.kt', 'utf8');
+  const http = await readFile('android/app/src/main/java/com/nick/bridge/AgentHttp.kt', 'utf8');
+  const server = await readFile('server/index.ts', 'utf8');
+  const llm = await readFile('server/llm.ts', 'utf8');
+  const wake = await readFile('android/app/src/main/java/com/nick/bridge/WakeWord.kt', 'utf8');
+  assert.match(http, /api\/transcribe\$hint/, 'the phone sends the wake name with the clip');
+  assert.match(server, /req\.query as any\)\?\.wake/, 'the server reads the wake name');
+  assert.match(llm, /form\.append\('prompt'/, 'Groq Whisper is biased toward the name');
+  assert.match(cloud, /AgentHttp\.transcribe\(base, wav, wake\)/, 'wake clips carry the name');
+  assert.ok(!/SPEECH_PEAK/.test(cloud), 'the fixed loudness gate is gone');
+  assert.match(cloud, /coerceIn\(SPEECH_MIN, SPEECH_MAX\)/, 'the gate follows the room noise');
+  assert.match(wake, /fun wakeNearFront\(/, 'a filler before the name does not lose the wake');
 });
