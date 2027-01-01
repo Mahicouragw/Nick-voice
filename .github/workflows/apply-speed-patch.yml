@@ -1,0 +1,22 @@
+name: Apply speed patch
+on:
+  workflow_dispatch:
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Apply patch
+        run: |
+          git apply --whitespace=nowarn patches/speed.diff
+      - name: Commit
+        run: |
+          git config user.email "freebuff@freebuff.com"
+          git config user.name "Freebuff"
+          git add -A
+          git commit -m "Apply speed patch" || echo "nothing to commit"
+          git push
