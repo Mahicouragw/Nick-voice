@@ -1,0 +1,19 @@
+name: Test workflow file push
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - run: |
+          set -euo pipefail
+          git rm -q .github/workflows/apply-wake-ci.yml
+          git config user.name "Nick"
+          git config user.email "dev@nick.local"
+          git commit -m "Remove failed CI patch workflow"
+          git push origin HEAD:main
