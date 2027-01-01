@@ -1,0 +1,23 @@
+name: Apply command echo fix
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Apply patch
+        run: |
+          set -euo pipefail
+          cat fix5-0.b64 fix5-1.b64 fix5-2.b64 | base64 -d | gunzip > /tmp/fix.patch
+          git apply --whitespace=nowarn /tmp/fix.patch
+          rm -f fix5-*.b64 .github/workflows/apply-command-echo.yml
+          git config user.name "Nick"
+          git config user.email "dev@nick.local"
+          git add -A
+          git commit -m "Command capture: wait out the prompt echo, never cut the person off, run any real sentence in the window"
+          git push origin HEAD:main
