@@ -1,7 +1,4 @@
 name: Android APK (signed with the existing key)
-
-# Builds the bridge and signs it with the key that is already on your installed
-# app, so the update installs in place. Never generates a new key.
 on:
   workflow_dispatch:
     inputs:
@@ -31,40 +28,25 @@ on:
         default: ""
   push:
     tags: ["apk-*"]
-    # A run on the default branch is what *creates* the debug key cache the other
-    # branches restore. GitHub scopes caches per branch: a cache made on a feature
-    # branch is invisible to every other branch, so each new branch generated its
-    # own key and its APK could not install over the previous one — "package
-    # conflicts with an existing package". Caches from the default branch are
-    # visible everywhere, so main seeds it once and every branch reuses it.
     branches: [main]
     paths:
       - "android/**"
       - ".github/workflows/android-apk.yml"
-
-# Publishing the APK to a Release needs write access to the repo contents.
 permissions:
   contents: write
   issues: write
-
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
-
-      # --- restore the EXISTING keystore -------------------------------------
-      # Secret names vary by project, so accept the common aliases instead of
-      # guessing one. Values are never printed; only the name that matched.
       - name: Restore signing key
         id: key
         env:
@@ -96,16 +78,11 @@ jobs:
           KPASS=""
           for var in K1 K2; do if [ -n "${!var:-}" ]; then KPASS="${!var}"; break; fi; done
           [ -n "$KPASS" ] || KPASS="$PASS"
-
           if [ -z "$B64" ] || [ -z "$PASS" ] || [ -z "$ALIAS" ]; then
-            # No existing key in secrets. Do NOT invent one — a new key would
-            # silently break the "update installs over the old app" promise.
-            # Build a debug-signed test APK instead and say exactly what it is.
             echo "signed=false" >> "$GITHUB_OUTPUT"
             echo "::warning title=No signing key in secrets::Building a debug-signed TEST apk (installs alongside your app as com.nick.bridge.debug, will not update over the existing one). To get the in-place update build, add ANDROID_KEYSTORE_BASE64 + ANDROID_KEYSTORE_PASSWORD + ANDROID_KEY_ALIAS + ANDROID_KEY_PASSWORD from the key you already use."
             exit 0
           fi
-
           mkdir -p "$RUNNER_TEMP/ks"
           echo "$B64" | base64 -d > "$RUNNER_TEMP/ks/nick.jks"
           {
@@ -117,12 +94,6 @@ jobs:
           echo "signed=true" >> "$GITHUB_OUTPUT"
           echo "Restored existing key from secret: $NAME"
           keytool -list -keystore "$RUNNER_TEMP/ks/nick.jks" -storepass "$PASS" | sed -n '2,4p'
-
-      # The debug key is created fresh on every runner, so yesterday's test build
-      # cannot be updated by today's ("package appears to be invalid"). One cached
-      # debug key fixes that for every test build from here on.
-      # Every test build is signed with android/nick.keystore, which lives in the
-      # repository. No cache, no per-branch key, no uninstall to take an update.
       - name: Check the signing key that will be used
         if: steps.key.outputs.signed != 'true'
         working-directory: android
@@ -131,14 +102,6 @@ jobs:
           test -f nick.keystore || { echo "::error title=Missing signing key::android/nick.keystore is not in the repo"; exit 1; }
           keytool -list -v -keystore nick.keystore -storepass nickbridge -alias nickrelease \
             | grep -E "Alias name|SHA256:|SHA-256:" || true
-
-      # We have never compiled this Kotlin in the authoring environment, so this
-      # step is also the first real compile. Fix errors here, not on your phone.
-      # The wake-word model is not in the repository: 36 MB of acoustic model does not
-      # belong in git, and the phone cannot be asked to paste anything. It is fetched here,
-      # once per build, and packed into the APK — so the app ships able to hear "Nick" with
-      # no network, no key and no first-run download. A build without it still works (the
-      # app falls back to the recogniser), so a network blip in CI cannot block an update.
       - name: On-device wake-word model
         continue-on-error: true
         run: |
@@ -156,11 +119,6 @@ jobs:
           printf 'vosk-small-en-in-0.4\n' > "$ASSET/uuid"
           du -sh "$ASSET"
           ls "$ASSET"
-
-      # Android refuses to install a build whose versionCode is lower than the installed one
-      # ("App not installed"). The number used to come from a hand-typed input, and it drifted
-      # below the tag's build number (0.3.39 was published as "b103" while carrying code 58),
-      # so an update could be un-installable. It is now derived, monotonic, and printed.
       - name: Decide the version code (never a downgrade)
         id: version
         env:
@@ -172,8 +130,6 @@ jobs:
           PREV_BUILD=$(printf '%s' "$PREV" | sed -n 's/.*-b\([0-9][0-9]*\)$/\1/p')
           PREV_BUILD=${PREV_BUILD:-0}
           RUN=${{ github.run_number }}
-          # 200 + run number: strictly increasing for the life of the repository, and already
-          # above every code ever published (the highest hand-typed one was 59 / tag b106).
           BEST=$(( 200 + RUN ))
           if [ -n "$INPUT" ] && [ "$INPUT" -gt "$BEST" ] 2>/dev/null; then BEST=$INPUT; fi
           if [ "$PREV_BUILD" -ge "$BEST" ] 2>/dev/null; then BEST=$(( PREV_BUILD + 1 )); fi
@@ -183,39 +139,35 @@ jobs:
             echo "::error title=Version code would go backwards::previous build ${PREV_BUILD}, new ${BEST}"
             exit 1
           fi
-
-      # "Can the bundled engine actually say this word?" — asked of the model itself, per build.
-      # A grammar-constrained decoder can only return words in the model's lexicon, so a phrase
-      # that is not there is a phrase the offline spotter physically cannot hear. The answer is
-      # written into the APK, and the app chooses its engine from it instead of pretending.
-      - name: Can the offline engine hear the phrase?
+      - name: Bundle the offline speech model, its word list and the phrase verdict
         run: |
           set -euo pipefail
           ASSET=android/app/src/main/assets/model-en-us
           PHRASE=nivaro
           FOUND=no
-          for f in "$ASSET/graph/words.txt" "$ASSET/words.txt" "$ASSET/graph/lexicon.txt"; do
-            [ -f "$f" ] || continue
-            echo "checking $f ($(wc -l < "$f") words)"
-            if awk '{print tolower($1)}' "$f" | grep -qx "$PHRASE"; then FOUND=yes; fi
-          done
           mkdir -p android/app/src/main/assets
+          if [ -d "$ASSET" ] && [ -n "$(ls -A "$ASSET" 2>/dev/null)" ]; then
+            for f in "$ASSET/graph/words.txt" "$ASSET/words.txt" "$ASSET/graph/lexicon.txt"; do
+              [ -f "$f" ] || continue
+              echo "checking $f ($(wc -l < "$f") words)"
+              if awk '{print tolower($1)}' "$f" | grep -qx "$PHRASE"; then FOUND=yes; fi
+              awk '{print tolower($1)}' "$f" | sort -u > android/app/src/main/assets/wake-vocab.txt
+              break
+            done
+          else
+            echo "::warning title=No offline speech model::the model was not fetched, so this build uses the online speech-to-text only"
+          fi
+          [ -s android/app/src/main/assets/wake-vocab.txt ] || : > android/app/src/main/assets/wake-vocab.txt
           printf '%s=%s\n' "$PHRASE" "$FOUND" > android/app/src/main/assets/wake-lexicon.txt
           cat android/app/src/main/assets/wake-lexicon.txt
+          wc -l android/app/src/main/assets/wake-vocab.txt
           if [ "$FOUND" = no ]; then
-            echo "::warning title=The offline model cannot pronounce the phrase::\"$PHRASE\" is not in the model's lexicon, so the grammar-constrained spotter cannot hear it. This build uses the phone's speech service for the phrase and says so in Diagnostics. See docs/WAKE.md."
-            # 36 MB of acoustic model that cannot pronounce the phrase is 36 MB the person
-            # downloads and installs for nothing. It is left out of this build, and the app is
-            # coded to use the phone's speech service when the model is absent.
-            rm -rf "$ASSET"
-            echo "the model is not packed into this APK: it cannot hear the phrase"
+            echo "::warning title=The offline model cannot pronounce the phrase::\"$PHRASE\" is not in the model's lexicon, so the on-device grammar spotter cannot hear it. Custom wake words that ARE in the word list use the offline spotter; every phrase uses the online speech-to-text too. The model stays in the APK for offline commands and custom words."
           fi
-
       - name: Assemble (release if signed, otherwise a debug test build)
         working-directory: android
         run: |
           set -o pipefail
-          # always a release build: the artifact says "0.3.2", never "0.3.2-debug"
           TASK=":app:assembleRelease"
           echo "gradle $TASK"
           gradle --no-daemon "$TASK" \
@@ -224,9 +176,6 @@ jobs:
             -PversionName="${{ github.event.inputs.version_name || '0.2.0' }}" \
             -PserverUrl="${{ github.event.inputs.server_url }}" \
             -PbridgeToken="${{ github.event.inputs.bridge_token }}" 2>&1 | tee /tmp/gradle.log
-
-      # A failed compile must be readable without the Actions log (which some
-      # tokens cannot download). An issue is a plain, linkable transcript.
       - name: Report the compiler output
         if: failure()
         env:
@@ -243,10 +192,6 @@ jobs:
           gh issue create \
             --title "APK build failed — run ${{ github.run_number }}" \
             --body-file /tmp/report.md || echo "::warning title=Could not file the report::see the log above"
-
-      # The wake word is only on-device if the model actually made it into the APK.
-      # A 64 MB download that cannot hear "Nick" would be worse than a 7 MB one, so the
-      # build refuses to publish one.
       - name: Prove the wake-word model is inside the APK
         run: |
           set -euo pipefail
@@ -259,7 +204,6 @@ jobs:
           echo "model files in the APK: $COUNT"
           echo "phrase verdict: ${VERDICT:-missing}"
           [ -n "$VERDICT" ] || { echo "::error title=No phrase verdict::assets/wake-lexicon.txt missing"; exit 1; }
-          # A model is only required when it can actually pronounce the phrase.
           if echo "$VERDICT" | grep -q "nivaro=yes" && [ "$COUNT" -lt 5 ]; then
             echo "::error title=No wake-word model::the verdict says the model has the phrase, but it is not in the APK"
             exit 1
@@ -267,7 +211,6 @@ jobs:
           echo "versionCode in the APK:"
           ${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/*/aapt2 dump badging "$APK" 2>/dev/null | head -3 || true
           unzip -l "$APK" | grep -E "lib/(arm64-v8a|armeabi-v7a)/libvosk.so" || true
-
       - name: Prove the APK is signed with the repo key
         run: |
           set -euo pipefail
@@ -284,7 +227,6 @@ jobs:
             exit 1
           fi
           echo "signed with the repo key — this build installs over the previous one"
-
       - name: Verify the signature is the existing one
         working-directory: android
         run: |
@@ -300,7 +242,6 @@ jobs:
           fi
           sha256sum "$APK" > "$APK.sha256"
           cat "$APK.sha256"
-
       - name: Upload the APK to a Release
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -317,25 +258,17 @@ jobs:
           [ -n "$APK" ] || { echo "::error title=No APK produced::look at the assemble step"; exit 1; }
           SHA=$(cd "$(dirname "$APK")" && sha256sum "$(basename "$APK")" > "$(basename "$APK").sha256" && cat "$(basename "$APK").sha256")
           BAKED="${{ github.event.inputs.server_url }}"
-
-          # What the phone's "Check for updates" panel shows. Ship notes written
-          # for the person holding the phone, not for a build log.
           if [ -n "$NOTES" ]; then
             BODY="$NOTES"
           else
             BODY="No notes were written for this build."
           fi
           BODY="$BODY
-
           **One key, forever.** Signed with the key in the repository, so this installs over the previous build of \`$APP_ID\` — no uninstall."
           if [ -n "$BAKED" ]; then
             BODY="$BODY
-
           **Already paired.** This build has \`$BAKED\` baked in: nothing to paste."
           fi
-          # The phone asks ONE URL for the version, and ONE URL for the bytes.
-          # /releases/latest only resolves for a full release, never a prerelease,
-          # which is why these are published as full releases from now on.
           NOTES_JSON=$(printf '%s' "$BODY" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')
           printf '{"code": %s, "name": "%s", "tag": "%s", "apk": "NickBridge.apk", "notes": %s}\n' \
             "$VC" "$VN" "$TAG" "$NOTES_JSON" > /tmp/version.json
@@ -348,7 +281,6 @@ jobs:
           echo "### APK published" >> "$GITHUB_STEP_SUMMARY"
           echo "https://github.com/${{ github.repository }}/releases/latest/download/NickBridge.apk" >> "$GITHUB_STEP_SUMMARY"
           echo "$SHA"
-
       - uses: actions/upload-artifact@v4
         with:
           name: nick-bridge-apk
