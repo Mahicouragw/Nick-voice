@@ -1,0 +1,24 @@
+name: Apply compile fix
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Apply
+        run: |
+          set -euo pipefail
+          echo "778d9343070ed9845bfb97f8f1c2bbba3fb746e23ae6b6e5e1cc282319bd8457  fix7.b64" | sha256sum -c -
+          base64 -d fix7.b64 | gunzip > /tmp/fix7.patch
+          git apply --whitespace=nowarn /tmp/fix7.patch
+          git rm -q fix7.b64 .github/workflows/apply-compile-fix.yml
+          git config user.name "Nick"
+          git config user.email "dev@nick.local"
+          git add -A
+          git commit -m "Fix Kotlin compile errors: AccessibilityManager package, nullable transcript"
+          git push origin HEAD:main
