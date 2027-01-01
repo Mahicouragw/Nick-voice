@@ -109,3 +109,39 @@ test('a command capture does not record the own prompt and answers once', async 
   assert.ok(!/t\.length > 300/.test(wake), 'a long natural command is no longer refused');
   assert.match(wake, /t\.length > 1200/, 'the same 1200 limit as the server');
 });
+
+test('speech-to-text falls back to other Groq models, Gemini and OpenRouter when one is rate limited', async () => {
+  const llm = await readFile('server/llm.ts', 'utf8');
+  assert.match(llm, /whisper-large-v3',/, 'a second Whisper model is tried when the first is out of daily requests');
+  assert.match(llm, /distil-whisper-large-v3-en/, 'and a third');
+  assert.match(llm, /input_audio/, 'OpenRouter audio input is a third speech-to-text path');
+  assert.match(llm, /sttCooling/, 'an exhausted provider is skipped for a while');
+});
+
+test('the phone falls back to the on-device model when the server speech key is out', async () => {
+  const cloud = await readFile('android/app/src/main/java/com/nick/bridge/WakeCloud.kt', 'utf8');
+  const ears = await readFile('android/app/src/main/java/com/nick/bridge/WakeEars.kt', 'utf8');
+  const service = await readFile('android/app/src/main/java/com/nick/bridge/VoiceService.kt', 'utf8');
+  const workflow = await readFile('.github/workflows/android-apk.yml', 'utf8');
+  assert.match(ears, /fun transcribe\(ctx: Context, frames: List<ShortArray>\)/, 'the bundled model can transcribe a clip');
+  assert.match(workflow, /wake-vocab\.txt/, 'the build ships the model word list');
+  const engine = await readFile('android/app/src/main/java/com/nick/bridge/WakeEngine.kt', 'utf8');
+  assert.match(engine, /wake-vocab\.txt/, 'a custom wake word is checked against the model word list');
+  assert.match(cloud, /WakeEars\.transcribe\(app, frames\)/, 'a wake clip falls back to the on-device model');
+  assert.match(cloud, /WakeEars\.transcribe\(app, utterance\)/, 'a command falls back to the on-device model');
+  assert.match(cloud, /AgentHttp\.transcribe\(base, wav\)/, 'a command clip does not carry the wake-word hint');
+  assert.match(service, /cloudDownUntil/, 'the service remembers when the online ears are down');
+  assert.match(service, /rearmQuietly\(/, 'a greeting or own echo re-opens the ears without "Say it again"');
+});
+
+test('a real command is never mistaken for Nick\'s own prompt', async () => {
+  const service = await readFile('android/app/src/main/java/com/nick/bridge/VoiceService.kt', 'utf8');
+  assert.match(service, /hit == mine\.size/, 'the whole prompt must match, not two shared words');
+  assert.ok(!/hit >= 2/.test(service), 'two shared words ("it again" in "play it again") do not make a command the prompt');
+});
+
+test('a short custom wake word tolerates one letter of speech-to-text error', async () => {
+  const wake = await readFile('android/app/src/main/java/com/nick/bridge/WakeWord.kt', 'utf8');
+  assert.match(wake, /private fun nearWord\(/, 'the online rule allows one edit for words of three letters or more');
+  assert.match(wake, /edits\(heard, wanted\) <= 1/, 'bounded by one edit');
+});

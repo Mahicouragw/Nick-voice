@@ -194,6 +194,49 @@ object WakeEars {
         diag = "stopped"
     }
 
+    /**
+     * Offline transcription of one clip with the bundled model.
+     *
+     * The fallback when the server's speech-to-text cannot answer (used-up quota or no
+     * network): free-form recognition, not the wake grammar, so an English command and a
+     * custom English wake word still work with no key at all.
+     */
+    fun transcribe(ctx: Context, frames: List<ShortArray>): String? {
+        if (frames.isEmpty()) return null
+        val m = ensureModel(ctx.applicationContext) ?: return null
+        synchronized(this) {
+            val recognizer = runCatching { Recognizer(m, RATE.toFloat()) }.getOrNull() ?: return null
+            return try {
+                for (f in frames) recognizer.acceptWaveForm(f, f.size)
+                JSONObject(recognizer.finalResult).optString("text", "").trim()
+            } catch (err: Throwable) {
+                diag = "offline transcription failed: ${(err.message ?: err.javaClass.simpleName).take(50)}"
+                null
+            } finally {
+                runCatching { recognizer.close() }
+            }
+        }
+    }
+
+    /** Load the model now (used by [transcribe]) if no wake loop has loaded it yet. */
+    @Synchronized
+    private fun ensureModel(ctx: Context): Model? {
+        val loaded = model
+        if (loaded != null) return loaded
+        if (loadError != null) return null
+        return runCatching {
+            val m = Model(unpack(ctx.applicationContext).absolutePath)
+            model = m
+            ready = true
+            diag = "model ready"
+            m
+        }.getOrElse {
+            loadError = it.message ?: it.javaClass.simpleName
+            diag = "model failed: $loadError"
+            null
+        }
+    }
+
     /* ------------------------------------------------------------------ the loop */
 
     private fun loop(ctx: Context, m: Model) {

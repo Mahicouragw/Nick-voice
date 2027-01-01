@@ -127,10 +127,36 @@ object WakeWord {
         val key = keyWords(wake)
         if (w.isEmpty() || key.isEmpty() || w.size < key.size) return false to ""
         val last = minOf(maxBefore, w.size - key.size)
-        for (i in 1..last) {
-            if (w.subList(i, i + key.size) == key) return true to w.drop(i + key.size).joinToString(" ")
+        for (i in 0..last) {
+            val piece = w.subList(i, i + key.size)
+            // Speech-to-text writes a short custom word with a plural or a near spelling
+            // ("shops", "shoop" for "shop"). One edit of slack is allowed per word for
+            // words of three letters or more, and never for a one- or two-letter word.
+            val hit = piece.indices.all { j -> piece[j] == key[j] || nearWord(piece[j], key[j]) }
+            if (hit) return true to w.drop(i + key.size).joinToString(" ")
         }
         return false to ""
+    }
+
+    /** Same sound, one letter apart, and only for a real word (three letters or more). */
+    private fun nearWord(heard: String, wanted: String): Boolean {
+        if (heard.length < 3 || wanted.length < 3) return false
+        if (kotlin.math.abs(heard.length - wanted.length) > 1) return false
+        return edits(heard, wanted) <= 1
+    }
+
+    private fun edits(a: String, b: String): Int {
+        var prev = IntArray(b.length + 1) { it }
+        var cur = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            cur[0] = i
+            for (j in 1..b.length) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            }
+            val tmp = prev; prev = cur; cur = tmp
+        }
+        return prev[b.length]
     }
 
     fun isFiller(text: String): Boolean {

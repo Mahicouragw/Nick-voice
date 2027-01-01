@@ -32,7 +32,7 @@ object WakeCloud {
     private const val RATE = 16_000
     private const val FRAME_MS = 100
     private const val FRAME = RATE * FRAME_MS / 1000       // 1600 samples, 100 ms
-    private const val PREROLL_FRAMES = 4                   // 400 ms before the voice starts
+    private const val PREROLL_FRAMES = 8                   // 800 ms before the voice starts: the first word is kept
     private const val WAKE_SILENCE_FRAMES = 8              // 0.8 s pause ends a wake sentence
     private const val WAKE_MAX_FRAMES = 80                 // 8 s: wake word plus a short request
     private const val COMMAND_SILENCE_FRAMES = 15          // 1.5 s pause ends a long command
@@ -197,8 +197,10 @@ object WakeCloud {
                                 utterance = null
                                 pre.clear()
                                 val now = System.currentTimeMillis()
-                                if (now >= pauseUploadUntil && now - lastDetection >= DEBOUNCE_MS) {
-                                    submit(base, clip, wake)
+                                if (now - lastDetection >= DEBOUNCE_MS) {
+                                    // Even when the server's speech key is cooling down, send the
+                                    // clip: submit() falls back to the on-device model instead.
+                                    submit(app, base, clip, wake)
                                 }
                             }
                         }
@@ -280,13 +282,14 @@ object WakeCloud {
                     val gate = (noise * 3.0).coerceIn(SPEECH_MIN, SPEECH_MAX)
                     val loud = level >= gate
                     if (!started) {
-                        // The prompt Nick just spoke is still in the air for a moment. The
-                        // first half second of the capture is not the person, so it can
-                        // never start the clip or end it.
-                        if (frames <= GUARD_FRAMES) continue
-                        if (!loud) noise = noise * 0.95 + level * 0.05
+                        // Keep a ring of the last 800 ms, including the guard frames: if the
+                        // person starts talking at once, the first word is still in the buffer
+                        // when the trigger fires. The guard itself never starts the clip, so
+                        // the tail of Nick's prompt cannot become the command.
                         pre.addLast(chunk)
                         while (pre.size > PREROLL_FRAMES) pre.removeFirst()
+                        if (frames <= GUARD_FRAMES) continue
+                        if (!loud) noise = noise * 0.95 + level * 0.05
                         if (loud) {
                             started = true
                             voiceFrames = 1
@@ -314,14 +317,27 @@ object WakeCloud {
                     return@Thread
                 }
                 val wav = wav(utterance)
-                val text = AgentHttp.transcribe(base, wav, NickPrefs.wakeWord(app))
+                var text: String? = null
+                if (System.currentTimeMillis() >= pauseUploadUntil) {
+                    // a command is not the wake word: no name hint here, so the words are the
+                    // person's sentence and not "Shop ..." from the prompt
+                    text = AgentHttp.transcribe(base, wav)
+                }
+                var source = "online"
                 if (text == null) {
-                    pauseUploadUntil = System.currentTimeMillis() + RETRY_MS
-                    diag = "online command unavailable — tap 🎤 or retry shortly"
-                    result = null
-                } else {
+                    // the server's speech key is busy or out of quota: the bundled model
+                    // transcribes the sentence on the phone, so the command still runs
+                    text = WakeEars.transcribe(app, utterance)
+                    source = "on-device"
+                    if (text == null) {
+                        pauseUploadUntil = System.currentTimeMillis() + RETRY_MS
+                        diag = "online command unavailable — tap 🎤 or retry shortly"
+                        result = null
+                    }
+                }
+                if (text != null) {
                     heard = text.take(60)
-                    diag = if (text.isBlank()) "heard no speech" else "heard: \"${text.take(40)}\""
+                    diag = if (text.isBlank()) "heard no speech" else "heard ($source): \"${text.take(40)}\""
                     result = text
                 }
             } catch (err: Throwable) {
@@ -341,18 +357,28 @@ object WakeCloud {
     }
 
     /** Send one short clip and look at the words. Only one upload runs at a time. */
-    private fun submit(base: String, frames: List<ShortArray>, wake: String) {
+    private fun submit(app: Context, base: String, frames: List<ShortArray>, wake: String) {
         if (!uploading.compareAndSet(false, true)) return
         val wav = wav(frames)
         Thread({
             try {
-                val text = AgentHttp.transcribe(base, wav, wake)
-                if (!wanted || !running.get()) return@Thread
-                if (text == null) {
-                    pauseUploadUntil = System.currentTimeMillis() + RETRY_MS
-                    diag = "online wake unavailable — tap 🎤 or retry shortly"
-                    return@Thread
+                var text: String? = null
+                if (System.currentTimeMillis() >= pauseUploadUntil) {
+                    text = AgentHttp.transcribe(base, wav, wake)
                 }
+                var local = false
+                if (text == null) {
+                    // The server's speech key is out of quota or offline: the bundled model
+                    // hears the wake word on the phone instead of leaving the app deaf.
+                    text = WakeEars.transcribe(app, frames)
+                    local = text != null
+                    if (!local) {
+                        pauseUploadUntil = System.currentTimeMillis() + RETRY_MS
+                        diag = "online wake unavailable — tap 🎤 or retry shortly"
+                        return@Thread
+                    }
+                }
+                if (!wanted || !running.get()) return@Thread
                 if (text.isBlank()) return@Thread
                 heard = text.take(60)
                 val (front, rest) = WakeWord.wakeNearFront(text, wake)
@@ -366,7 +392,7 @@ object WakeCloud {
                 lastDetection = now
                 val command = rest.trim().takeIf { it.isNotEmpty() && !WakeWord.isFiller(it) }
                 running.set(false)
-                diag = "heard: \"${text.take(60)}\" (online)"
+                diag = "heard: \"${text.take(60)}\"" + if (local) " (on-device)" else " (online)"
                 Wake.heard(text.take(60))
                 Wake.detected("$wake (online)")
                 main.post { if (wanted) onWake?.invoke(command) }

@@ -35,6 +35,9 @@ class MainActivity : AppCompatActivity() {
     /** the always-listen toggle, so onStart can tell the truth about the service */
     private var alwaysButton: Button? = null
 
+    /** the App access banner, repainted from the live service state on every resume */
+    private var accessBanner: TextView? = null
+
     private val permissions = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
@@ -241,15 +244,49 @@ class MainActivity : AppCompatActivity() {
             },
         )
 
-        if (NickAccessibilityService.instance == null) {
-            root.addView(
-                TextView(this).apply {
-                    text = "App access is off. In Settings → Access, tap App access and switch Nick Bridge on — " +
-                        "without it Nick cannot tap anything on the screen."
-                    textSize = 12f
-                    setPadding(0, 32, 0, 0)
-                },
-            )
+        // The banner is always present and reads the live state: AccessibilityManager says
+        // whether the service is switched on, and the bound instance says whether Android has
+        // connected it. A one-time check at launch said "App access is off" while Settings
+        // showed it on, which is the contradiction people reported.
+        accessBanner = TextView(this).apply {
+            textSize = 12f
+            setPadding(0, 32, 0, 0)
+        }.also { root.addView(it) }
+        paintAccess()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        paintAccess()
+    }
+
+    /** Is Nick's accessibility service switched on in Settings, whether bound or not? */
+    private fun accessibilityOn(): Boolean {
+        if (NickAccessibilityService.instance != null) return true
+        return runCatching {
+            val am = getSystemService(android.accessibility.AccessibilityManager::class.java)
+            am != null && am.isEnabled &&
+                am.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                    .any { it.resolveInfo?.serviceInfo?.packageName == packageName }
+        }.getOrDefault(false)
+    }
+
+    private fun paintAccess() {
+        val banner = accessBanner ?: return
+        val on = accessibilityOn()
+        val bound = NickAccessibilityService.instance != null
+        when {
+            on && bound -> banner.visibility = View.GONE
+            on -> {
+                banner.text = "App access is on, but Nick is not connected to it yet. " +
+                    "Open Settings → Access, turn Nick Bridge off and on once."
+                banner.visibility = View.VISIBLE
+            }
+            else -> {
+                banner.text = "App access is off. In Settings → Access, tap App access and switch Nick Bridge on — " +
+                    "without it Nick cannot tap anything on the screen."
+                banner.visibility = View.VISIBLE
+            }
         }
     }
 
@@ -306,7 +343,9 @@ class MainActivity : AppCompatActivity() {
     private fun render(state: String) {
         status.text = when {
             state == "connected" -> "● connected — the agent is live"
+            state.startsWith("connected") -> "● $state — the agent is live"
             state == "connecting" -> "connecting…"
+            state.startsWith("connecting") -> "$state"
             state == "disconnected" -> "○ disconnected"
             state == "offline" -> "○ offline"
             state.startsWith("offline:") -> "○ " + state.removePrefix("offline:").trim()
@@ -314,7 +353,7 @@ class MainActivity : AppCompatActivity() {
             else -> "○ $state"
         }
         whereLine.text = "→ " + mask(NickPrefs.url(this))
-        connectButton.text = if (state == "connected") "Reconnect" else "Connect"
+        connectButton.text = if (state.startsWith("connected")) "Reconnect" else "Connect"
     }
 
     /** Never print a secret on a screen someone might screenshot. */

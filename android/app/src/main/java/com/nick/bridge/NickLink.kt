@@ -25,7 +25,8 @@ object NickLink {
 
     private val listeners = mutableSetOf<(String) -> Unit>()
 
-    fun isConnected(): Boolean = state == "connected"
+    /** "connected" over the socket, or "connected (HTTP)" over the fallback, both count. */
+    fun isConnected(): Boolean = state == "connected" || state == "connected (HTTP)"
 
     fun current(): String = state
 

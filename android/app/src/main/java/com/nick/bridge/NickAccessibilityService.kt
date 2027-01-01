@@ -129,7 +129,13 @@ class NickAccessibilityService : AccessibilityService() {
                 "volume" -> done(volume(action.optString("direction", "up")))
                 "media" -> done(media(action.optString("control", "toggle")))
                 "global" -> done(global(action.optString("name", "")))
-                "open_app" -> done(openApp(action.getString("app")))
+                "open_app" -> {
+                    val asked = action.getString("app")
+                    val r = openApp(asked)
+                    // structured execution log: what was asked, whether it opened, and why not
+                    Wake.log("open_app \"${asked.take(40)}\" → ${if (r.first) "ok" else "failed"}: ${r.second.take(70)}")
+                    done(r)
+                }
                 // One verb for the whole Android intent vocabulary: an alarm, a timer, a
                 // settings page, a calendar entry, a navigation request. Each of these used
                 // to be a Kotlin change; now it is a recipe or a model step.

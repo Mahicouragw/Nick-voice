@@ -36,30 +36,47 @@ object WakeEngine {
     /** The active phrase, which the person can change in Settings. */
     fun phrase(ctx: Context): String = NickPrefs.wakeWord(ctx)
 
-    /** Written by the build, read once. */
+    /** Written by the build, read once per phrase. */
     private const val MARKER = "wake-lexicon.txt"
 
-    @Volatile private var cached: Boolean? = null
+    /** The model's own word list, one word per line, written by the build. */
+    private const val VOCAB = "wake-vocab.txt"
 
-    /** Does the bundled model's lexicon contain the phrase? */
+    private val cached = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    /**
+     * Does the bundled model's lexicon contain the phrase?
+     *
+     * The build writes the default phrase's verdict into wake-lexicon.txt and the model's
+     * whole word list into wake-vocab.txt. The word list lets a custom wake word ("Shop")
+     * use the offline spotter as well: ask the model itself instead of assuming only the
+     * default phrase can be heard.
+     */
     fun lexiconHasPhrase(ctx: Context, phrase: String = phrase(ctx)): Boolean {
-        cached?.let { if (phrase == PHRASE) return it }
+        val clean = NickPrefs.cleanWakeWord(phrase)
+        cached[clean]?.let { return it }
+        val wanted = clean.split(" ").filter { it.isNotBlank() }.toSet()
         val answer = runCatching {
-            ctx.assets.open(MARKER).bufferedReader().use { reader ->
-                reader.readLines().any { it.trim().equals("$phrase=yes", ignoreCase = true) }
+            val inVocab = ctx.assets.open(VOCAB).bufferedReader().use { reader ->
+                val seen = HashSet<String>()
+                while (seen.size < wanted.size) {
+                    val line = reader.readLine() ?: break
+                    val word = line.trim().lowercase()
+                    if (word in wanted) seen.add(word)
+                }
+                wanted.isNotEmpty() && seen.size == wanted.size
+            }
+            if (inVocab) true else ctx.assets.open(MARKER).bufferedReader().use { reader ->
+                reader.readLines().any { it.trim().equals("$clean=yes", ignoreCase = true) }
             }
         }.getOrDefault(false)
-        if (phrase == PHRASE) cached = answer
+        cached[clean] = answer
         return answer
     }
 
     /** Is the on-device spotter usable for *this* phrase, on this install? */
-    fun onDevice(ctx: Context): Boolean {
-        val phrase = phrase(ctx)
-        // The build only proves the lexicon for the default phrase. A custom word always
-        // uses the phone's speech service, which is open vocabulary and hears any word.
-        return phrase == PHRASE && WakeEars.installed(ctx) && lexiconHasPhrase(ctx, phrase)
-    }
+    fun onDevice(ctx: Context): Boolean =
+        WakeEars.installed(ctx) && lexiconHasPhrase(ctx, phrase(ctx))
 
     /** One line for the diagnostics screen: which engine, and the reason. */
     fun describe(ctx: Context): String {

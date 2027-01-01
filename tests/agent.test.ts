@@ -2657,7 +2657,8 @@ test('the app only claims an on-device phrase engine when the model really has t
   assert.match(workflow, /PHRASE=nivaro/, 'for this phrase');
   assert.match(workflow, /awk '\{print tolower\(\$1\)\}'/, 'against the model\'s own word list');
   assert.match(workflow, /::warning title=The offline model cannot pronounce the phrase/, 'and says so loudly when it cannot');
-  assert.match(workflow, /rm -rf "\$ASSET"/, 'a model that cannot pronounce the phrase is not shipped for nothing');
+  assert.match(workflow, /wake-vocab\.txt/, 'the workflow writes the model word list so any custom phrase can be checked');
+  assert.ok(!/rm -rf "\$ASSET"/.test(workflow), 'the offline model stays in the APK as the fallback for commands and custom wake words');
 
   // the recogniser grammar is the phrase, and only the phrase
   assert.match(ears, /GRAMMAR = """\["nivaro", "\[unk\]"\]"""/, 'a grammar of one');

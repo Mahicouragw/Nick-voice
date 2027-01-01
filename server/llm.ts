@@ -656,6 +656,210 @@ export async function describeImage(
  * works — its flash models accept audio inline — so a deployment with only one of the two
  * keys still has an online wake word. No key at all is a clear error, not a silent loop.
  */
+/**
+ * A speech-to-text model that just answered 429 is not asked again for a few minutes.
+ *
+ * The phone sends a clip every time somebody speaks, including every cough and every
+ * sentence in the room. Re-asking an exhausted key on every clip added a full round
+ * trip of failure to the start of every command, and made the wake word feel slow
+ * and deaf even when a second key (or second model) would have answered at once.
+ */
+const sttCool = new Map<string, number>();
+const STT_COOL_MS = 5 * 60_000;
+const STT_RETRY_MS = 45_000;
+
+function sttCooling(key: string, now = Date.now()): boolean {
+  return (sttCool.get(key) ?? 0) > now;
+}
+
+function sttNoteFailure(key: string, message: string): void {
+  const quota = /429|quota|rate.?limit|too many/i.test(message);
+  sttCool.set(key, Date.now() + (quota ? STT_COOL_MS : STT_RETRY_MS));
+}
+
+/** Groq speech-to-text: the configured model first, then the other Whisper models. */
+async function transcribeWithGroq(cfg: ProviderConfig, audio: Uint8Array, mime: string, hint: string): Promise<string> {
+  /**
+   * Groq's rate limits are per model. When whisper-large-v3-turbo has used its daily
+   * requests (RPD), whisper-large-v3 and distil-whisper-large-v3-en still answer — so a
+   * busy day no longer turns the wake word off. */
+  const models = [
+    process.env.GROQ_STT_MODEL || '',
+    'whisper-large-v3-turbo',
+    'whisper-large-v3',
+    'distil-whisper-large-v3-en',
+  ]
+    .map((m) => m.trim())
+    .filter(Boolean);
+  const tried = new Set<string>();
+  const failures: string[] = [];
+  for (const model of models) {
+    if (tried.has(model)) continue;
+    tried.add(model);
+    if (sttCooling(`groq|${model}`)) continue;
+    const form = new FormData();
+    form.append('file', new Blob([audio as unknown as BlobPart], { type: mime }), 'wake.wav');
+    form.append('model', model);
+    form.append('response_format', 'json');
+    if (hint) form.append('prompt', `The speaker may say the name "${hint}" first.`);
+    const res = await fetch(`${cfg.baseUrl}/audio/transcriptions`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${cfg.apiKey}` },
+      body: form,
+      signal: AbortSignal.timeout(25_000),
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      const why = `${cfg.label} ${res.status}: ${body.slice(0, 180) || res.statusText}`;
+      sttNoteFailure(`groq|${model}`, body || why);
+      failures.push(why);
+      if (res.status === 401 || res.status === 403) break;
+      continue;
+    }
+    const data = (await res.json()) as any;
+    return String(data?.text ?? '').trim();
+  }
+  throw new LlmError(failures.join(' · ') || `${cfg.label} speech-to-text is cooling down after a rate limit`);
+}
+
+/** Gemini inline audio: the flash models accept a short clip and answer with the words. */
+async function transcribeWithGemini(cfg: ProviderConfig, audio: Uint8Array, mime: string, hint: string): Promise<string> {
+  const model = modelFor(cfg).replace(/^models\//, '');
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              {
+                text:
+                  'Transcribe this short audio clip exactly as spoken. Return only the words, ' +
+                  'with no quotes, labels or commentary. If there is no clear speech, return an empty string.' +
+                  (hint ? ` The speaker may say the name "${hint}" first.` : ''),
+              },
+              { inline_data: { mime_type: mime, data: Buffer.from(audio).toString('base64') } },
+            ],
+          },
+        ],
+        generationConfig: { temperature: 0 },
+      }),
+      signal: AbortSignal.timeout(25_000),
+    },
+  );
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    const why = `${cfg.label} ${res.status}: ${body.slice(0, 180) || res.statusText}`;
+    sttNoteFailure('gemini', body || why);
+    throw new LlmError(why);
+  }
+  const data = (await res.json()) as any;
+  const parts = data?.candidates?.[0]?.content?.parts;
+  const text = Array.isArray(parts)
+    ? parts.map((p: any) => String(p?.text ?? '')).join(' ').trim()
+    : '';
+  return text.replace(/^["'`]+|["'`]+$/g, '').trim();
+}
+
+let orAudioModels: { at: number; ids: string[] } | null = null;
+
+/** OpenRouter models that accept audio input, free ones only, cached for ten minutes. */
+async function openRouterAudioModels(cfg: ProviderConfig): Promise<string[]> {
+  const envModel = (process.env.OPENROUTER_STT_MODEL || '').trim();
+  if (envModel) return [envModel];
+  if (orAudioModels && Date.now() - orAudioModels.at < 10 * 60_000) return orAudioModels.ids;
+  try {
+    const res = await fetch(`${cfg.baseUrl}/models`, {
+      headers: { authorization: `Bearer ${cfg.apiKey}` },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as any;
+    const rows: any[] = Array.isArray(data?.data) ? data.data : [];
+    const ids = rows
+      .map((r) => {
+        const id = String(r?.id ?? '');
+        const mods: string[] = Array.isArray(r?.architecture?.input_modalities)
+          ? r.architecture.input_modalities.map(String)
+          : [];
+        const modality = String(r?.architecture?.modality ?? '').toLowerCase();
+        const takesAudio = mods.includes('audio') || modality.includes('audio->') || modality.startsWith('audio');
+        const price = String(r?.pricing?.prompt ?? '1');
+        const free = price === '0' || Number(price) === 0 || id.endsWith(':free');
+        return { id, takesAudio, free };
+      })
+      .filter((m) => m.id && m.takesAudio && m.free)
+      .map((m) => m.id);
+    const chosen = [...new Set(ids)].slice(0, 5);
+    orAudioModels = { at: Date.now(), ids: chosen };
+    return chosen;
+  } catch {
+    return [];
+  }
+}
+
+/** OpenRouter audio input (input_audio), so a third key can transcribe when Groq is out. */
+async function transcribeWithOpenRouter(cfg: ProviderConfig, audio: Uint8Array, mime: string, hint: string): Promise<string> {
+  const models = await openRouterAudioModels(cfg);
+  if (!models.length) throw new LlmError('this key offers no free model that accepts audio');
+  const failures: string[] = [];
+  for (const model of models.slice(0, 3)) {
+    if (sttCooling(`openrouter|${model}`)) continue;
+    const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${cfg.apiKey}`,
+        'HTTP-Referer': 'https://github.com/Mahicouragw/Nick-voice',
+        'X-Title': 'Nick Bridge',
+      },
+      body: JSON.stringify({
+        model,
+        modalities: ['text'],
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text:
+                  'Transcribe this short audio clip exactly as spoken. Return only the words, ' +
+                  'with no quotes, labels or commentary. If there is no clear speech, return an empty string.' +
+                  (hint ? ` The speaker may say the name "${hint}" first.` : ''),
+              },
+              {
+                type: 'input_audio',
+                input_audio: {
+                  data: Buffer.from(audio).toString('base64'),
+                  format: mime.includes('wav') ? 'wav' : 'mp3',
+                },
+              },
+            ],
+          },
+        ],
+        temperature: 0,
+      }),
+      signal: AbortSignal.timeout(25_000),
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      const why = `${cfg.label} ${res.status}: ${body.slice(0, 160) || res.statusText}`;
+      sttNoteFailure(`openrouter|${model}`, body || why);
+      failures.push(why);
+      continue;
+    }
+    const data = (await res.json()) as any;
+    const content = data?.choices?.[0]?.message?.content;
+    const text = Array.isArray(content)
+      ? content.map((p: any) => String(p?.text ?? (typeof p === 'string' ? p : ''))).join(' ').trim()
+      : String(content ?? '').trim();
+    return text.replace(/^["'`]+|["'`]+$/g, '').trim();
+  }
+  throw new LlmError(failures.join(' · ') || 'the audio models are cooling down after a rate limit');
+}
+
 export async function transcribeAny(
   providers: ProviderConfig[],
   audio: Uint8Array,
@@ -663,70 +867,34 @@ export async function transcribeAny(
   /** the wake name the phone is waiting for; only a transcription hint, never a filter */
   hint = '',
 ): Promise<{ text: string; provider: ProviderConfig }> {
-  const capable = providers.filter((p) => p.id === 'groq' || p.id === 'gemini');
+  // Groq first: it is the fastest speech-to-text. Gemini's inline audio is second, and
+  // OpenRouter's free audio-input models are the third path.
+  const rank = (id: string) => (id === 'groq' ? 0 : id === 'gemini' ? 1 : id === 'openrouter' ? 2 : 9);
+  const capable = providers
+    .filter((p) => p.id === 'groq' || p.id === 'gemini' || p.id === 'openrouter')
+    .sort((a, b) => rank(a.id) - rank(b.id));
   if (!capable.length) {
     throw new LlmError(
-      'no speech key for the wake word — add a free Groq or Gemini key in Settings → Keys',
+      'no speech key for the wake word — add a free Groq, Gemini or OpenRouter key in Settings → Keys',
     );
   }
   const failures: string[] = [];
   for (const cfg of capable) {
     try {
       if (cfg.id === 'groq') {
-        const form = new FormData();
-        form.append('file', new Blob([audio as unknown as BlobPart], { type: mime }), 'wake.wav');
-        form.append('model', process.env.GROQ_STT_MODEL || 'whisper-large-v3-turbo');
-        form.append('response_format', 'json');
-        if (hint) form.append('prompt', `The speaker may say the name "${hint}" first.`);
-        const res = await fetch(`${cfg.baseUrl}/audio/transcriptions`, {
-          method: 'POST',
-          headers: { authorization: `Bearer ${cfg.apiKey}` },
-          body: form,
-          signal: AbortSignal.timeout(25_000),
-        });
-        if (!res.ok) {
-          const body = await res.text().catch(() => '');
-          throw new LlmError(`${cfg.label} ${res.status}: ${body.slice(0, 180) || res.statusText}`);
+        const text = await transcribeWithGroq(cfg, audio, mime, hint);
+        return { text, provider: cfg };
+      }
+      if (cfg.id === 'gemini') {
+        if (sttCooling('gemini')) {
+          failures.push(`${cfg.label}: cooling down after a rate limit`);
+          continue;
         }
-        const data = (await res.json()) as any;
-        return { text: String(data?.text ?? '').trim(), provider: cfg };
+        const text = await transcribeWithGemini(cfg, audio, mime, hint);
+        return { text, provider: cfg };
       }
-      // Gemini: the flash models accept audio inline and answer with the transcript.
-      const model = modelFor(cfg).replace(/^models\//, '');
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  {
-                    text:
-                      'Transcribe this short audio clip exactly as spoken. Return only the words, ' +
-                      'with no quotes, labels or commentary. If there is no clear speech, return an empty string.' +
-                      (hint ? ` The speaker may say the name "${hint}" first.` : ''),
-                  },
-                  { inline_data: { mime_type: mime, data: Buffer.from(audio).toString('base64') } },
-                ],
-              },
-            ],
-            generationConfig: { temperature: 0 },
-          }),
-          signal: AbortSignal.timeout(25_000),
-        },
-      );
-      if (!res.ok) {
-        const body = await res.text().catch(() => '');
-        throw new LlmError(`${cfg.label} ${res.status}: ${body.slice(0, 180) || res.statusText}`);
-      }
-      const data = (await res.json()) as any;
-      const parts = data?.candidates?.[0]?.content?.parts;
-      const text = Array.isArray(parts)
-        ? parts.map((p: any) => String(p?.text ?? '')).join(' ').trim()
-        : '';
-      return { text: text.replace(/^["'`]+|["'`]+$/g, '').trim(), provider: cfg };
+      const text = await transcribeWithOpenRouter(cfg, audio, mime, hint);
+      return { text, provider: cfg };
     } catch (err) {
       failures.push(`${cfg.label}: ${(err as Error).message}`);
     }

@@ -127,12 +127,14 @@ class NickClient(
         socket = http.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
                 if (stopped) { ws.close(1000, "bye"); return }
-                connected = true
+                // The socket is open, but the server has not agreed to the session yet.
+                // "connected" is a claim that the server said welcome — not that TCP did.
+                connected = false
                 welcomed = false
                 failures = 0
                 val w = WsWire(ws)
                 wire = w
-                onState("connected")
+                onState("connecting — socket open, waiting for welcome")
 
                 // Android said the socket is open; if the server never says hello,
                 // this is not a network problem and it must not stay silent
@@ -184,8 +186,15 @@ class NickClient(
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
                 connected = false
+                welcomed = false
                 wire = null
-                if (!stopped) onState("closed")
+                if (stopped || mode != "ws") return
+                // A socket that closes after it worked must come back by itself: the phone
+                // is still paired, and waiting for the person to reopen the app is not a
+                // connection, it is a dead link that still says connected.
+                failures += 1
+                onState("offline: the connection closed — reconnecting")
+                main.postDelayed({ if (!stopped && mode == "ws") openSocket() }, (2_000L * failures).coerceAtMost(8_000L))
             }
         })
     }

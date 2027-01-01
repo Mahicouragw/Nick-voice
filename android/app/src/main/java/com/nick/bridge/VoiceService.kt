@@ -937,10 +937,13 @@ class VoiceService : Service() {
         }, wait)
     }
 
+    /** When the server's speech-to-text last failed — the phone recogniser is used until then. */
+    @Volatile private var cloudDownUntil = 0L
+
     /** Pick the quiet online ears when possible; the phone recogniser is the fallback. */
     private fun commandEars() {
         if (!keepListening || mode != Mode.COMMAND) return
-        if (cloudCommandAvailable()) {
+        if (cloudCommandAvailable() && System.currentTimeMillis() >= cloudDownUntil) {
             if (!WakeCloud.captureActive()) cloudCommand()
             return
         }
@@ -963,7 +966,19 @@ class VoiceService : Service() {
                     if (token != captureToken || mode != Mode.COMMAND) return@post
                     if (ackPending) return@post
                     when {
-                        text == null -> captureFailed("the online ears could not hear the command", "online failed")
+                        text == null -> {
+                            // The server's speech key is out of quota or the network is down.
+                            // Do not answer the person with "Say it again": ask the phone's own
+                            // speech recogniser for this sentence, and remember that the
+                            // server ears are down so the next command goes straight there.
+                            cloudDownUntil = System.currentTimeMillis() + 20_000
+                            Wake.stageFailed(Wake.Stage.RECOGNITION, "the online ears could not hear the command — using the phone recogniser")
+                            if (isCapturing() && SpeechRecognizer.isRecognitionAvailable(this)) {
+                                commandRecognizer()
+                            } else {
+                                captureFailed("the online ears could not hear the command", "online failed")
+                            }
+                        }
                         text.isBlank() -> captureFailed("nothing was recognised", "empty transcript")
                         else -> captureComplete(text)
                     }
@@ -1092,11 +1107,16 @@ class VoiceService : Service() {
                 // the phrase again, mid-capture: they are calling again, so answer again — once
                 Wake.stage(Wake.Stage.INTERPRET, verdict.reason)
                 val command = verdict.command
-                if (!command.isNullOrBlank()) run(command) else repeatCapture("the phrase again")
+                if (!command.isNullOrBlank()) run(command) else rearmQuietly("the phrase again")
             }
             is WakeWord.Verdict.Ignore -> {
                 Wake.stageFailed(Wake.Stage.INTERPRET, verdict.reason)
-                repeatCapture(verdict.reason)
+                // a greeting, a filler or Nick's own echo is not a failed command; nobody is
+                // helped by "Say it again" when they never said a command at all
+                val softRetry = verdict.reason.startsWith("agreement") ||
+                    verdict.reason.contains("own acknowledgement") ||
+                    verdict.reason.contains("nothing heard")
+                if (softRetry) rearmQuietly(verdict.reason) else repeatCapture(verdict.reason)
             }
         }
     }
@@ -1107,6 +1127,23 @@ class VoiceService : Service() {
      * The phrase is not asked for a second time — the person is already talking to Nick — and the
      * retry is bounded, because a phone that keeps asking is a phone that will not stop.
      */
+    /**
+     * Re-open the microphone without speaking "Say it again."
+     *
+     * A greeting, a filler, the wake word said a second time, or Nick's own echo is not a
+     * failed command — it is no command yet. Saying "Say it again" for those was the loop
+     * people heard as a broken app. The attempt count still bounds it.
+     */
+    private fun rearmQuietly(why: String) {
+        captureAttempt++
+        Wake.stageFailed(Wake.Stage.FAILURE, "quiet retry $captureAttempt: ${why.take(60)}")
+        if (captureAttempt > MAX_CAPTURE_ATTEMPTS) {
+            captureFailed("gave up after $MAX_CAPTURE_ATTEMPTS attempts: $why", "attempts")
+            return
+        }
+        startCommandCapture("quiet retry: $why")
+    }
+
     private fun repeatCapture(why: String) {
         captureAttempt++
         Wake.stage(Wake.Stage.FAILURE, "attempt $captureAttempt: ${why.take(60)}")
@@ -1146,6 +1183,11 @@ class VoiceService : Service() {
     private fun captureFailed(why: String, code: String) {
         Wake.stageFailed(Wake.Stage.FAILURE, why)
         captureTimeout?.let { main.removeCallbacks(it) }
+        if (captureAttempt < 1) {
+            // first miss: try again quietly, without telling the person "Say it again"
+            rearmQuietly(code)
+            return
+        }
         if (captureAttempt < MAX_CAPTURE_ATTEMPTS - 1) {
             repeatCapture(code)
             return
@@ -1928,16 +1970,20 @@ class VoiceService : Service() {
     private fun isOwnAcknowledgement(text: String): Boolean {
         val t = text.lowercase(Locale.ROOT).replace(Regex("[\\p{P}\\s]+"), " ").trim()
         if (t.length > 60 || t.isEmpty()) return false
+        val heard = t.split(" ").filter { it.isNotEmpty() }
         // every sentence Nick may have just said: the acknowledgement and the retry prompt,
         // in every language he speaks them in
         for (ack in acknowledgements()) {
             val mine = ack.lowercase(Locale.ROOT).replace(Regex("[\\p{P}\\s]+"), " ").trim()
-            if (t == mine) return true
-            // the recogniser drops or mangles a word: two thirds of the words is the same sentence
-            val words = mine.split(" ").filter { it.length > 1 }
-            if (words.isEmpty()) continue
-            val hit = words.count { t.contains(it) }
-            if (hit >= 2 || (words.size == 1 && hit == 1)) return true
+                .split(" ").filter { it.isNotEmpty() }
+            if (mine.isEmpty()) continue
+            if (heard == mine) return true
+            // The recogniser may drop or mangle a word. The WHOLE prompt must be there (one
+            // missing word for a long prompt), never just two words that also happen to
+            // occur in a real command like "play it again" for "Say it again."
+            val hit = mine.count { heard.contains(it) }
+            if (mine.size >= 2 && hit == mine.size && heard.size <= mine.size + 1) return true
+            if (mine.size >= 4 && hit >= mine.size - 1 && heard.size <= mine.size + 1) return true
         }
         return false
     }
