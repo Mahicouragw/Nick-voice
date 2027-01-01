@@ -40,6 +40,7 @@ object WakeCloud {
     private const val SPEECH_MIN = 0.008                   // a quiet voice, not only a loud one
     private const val SPEECH_MAX = 0.025                   // never let a loud room raise the gate higher
     private const val NOISE_START = 0.004                  // where the room noise estimate begins
+    private const val GUARD_FRAMES = 5                     // 0.5 s at the start of a capture: no speaker tail
     private const val RETRY_MS = 6_000L                    // pause uploads after a server error
     private const val DEBOUNCE_MS = 2_000L
 
@@ -265,6 +266,7 @@ object WakeCloud {
                 var silence = 0
                 var frames = 0
                 var noise = NOISE_START
+                var voiceFrames = 0                    // loud frames of the person, not of Nick's prompt
                 while (capturingNow.get() && frames < maxFrames) {
                     val n = rec.read(frame, 0, frame.size)
                     if (n <= 0) {
@@ -278,20 +280,28 @@ object WakeCloud {
                     val gate = (noise * 3.0).coerceIn(SPEECH_MIN, SPEECH_MAX)
                     val loud = level >= gate
                     if (!started) {
+                        // The prompt Nick just spoke is still in the air for a moment. The
+                        // first half second of the capture is not the person, so it can
+                        // never start the clip or end it.
+                        if (frames <= GUARD_FRAMES) continue
                         if (!loud) noise = noise * 0.95 + level * 0.05
                         pre.addLast(chunk)
                         while (pre.size > PREROLL_FRAMES) pre.removeFirst()
                         if (loud) {
                             started = true
+                            voiceFrames = 1
                             utterance.addAll(pre)
                             pre.clear()
                             silence = 0
                         }
                     } else {
                         utterance.add(chunk)
-                        if (loud) silence = 0 else silence += 1
-                        // at least half a second of speech before a pause can end it
-                        if (silence >= COMMAND_SILENCE_FRAMES && utterance.size >= 6) break
+                        if (loud) {
+                            silence = 0
+                            voiceFrames++
+                        } else silence += 1
+                        // 0.4 s of real speech at least, before 1.5 s of silence can end it
+                        if (silence >= COMMAND_SILENCE_FRAMES && voiceFrames >= 4) break
                     }
                 }
                 if (!capturingNow.get()) {

@@ -28,7 +28,7 @@ object WakeWord {
         "yes", "yeah", "yep", "ya", "yup", "no", "nope", "na", "ok", "okay", "k", "kk", "hmm",
         "hmmm", "mm", "umm", "uh", "ah", "oh", "hi", "hey", "hello", "hallo", "thanks", "thank",
         "you", "thx", "please", "fine", "good", "great", "nice", "cool", "sure", "right",
-        "really", "wow", "ohh", "bye", "goodbye", "sorry", "excuse", "me", "what", "huh",
+        "really", "wow", "ohh", "bye", "goodbye", "sorry", "excuse", "me", "what", "huh", "then",
         "సరే", "అవును", "కాదు", "హా", "ఓకే", "థాంక్స్", "నమస్తే", "ఏం",
         "हाँ", "हां", "नहीं", "ठीक", "ओके", "धन्यवाद", "नमस्ते", "क्या",
         "ஆம்", "இல்லை", "சரி", "வணக்கம்",
@@ -143,7 +143,7 @@ object WakeWord {
     /** Was this sentence addressed to a device at all? */
     fun looksLikeInstruction(text: String): Boolean {
         val t = normalize(text)
-        if (t.isEmpty() || t.length > 300) return false
+        if (t.isEmpty() || t.length > 1200) return false
         if (CHATTER.containsMatchIn(t)) return false
         if (VERBS.containsMatchIn(t) || VERBS_NATIVE.containsMatchIn(t)) return true
         if (text.trim().endsWith("?") || QUESTION.containsMatchIn(t) || QUESTION_NATIVE.containsMatchIn(t)) return true
@@ -185,7 +185,7 @@ object WakeWord {
         val raw = heard.trim()
         val t = normalize(raw)
         if (t.isEmpty()) return Verdict.Ignore("nothing heard")
-        if (t.length > 300) return Verdict.Ignore("too long to be a command")
+        if (t.length > 1200) return Verdict.Ignore("too long to be a command")
         for (ack in ownAck) {
             if (sameSentence(t, normalize(ack))) return Verdict.Ignore("my own acknowledgement")
         }
@@ -206,7 +206,10 @@ object WakeWord {
 
         if (isFiller(t)) return Verdict.Ignore("agreement or greeting, not a request")
         if (!windowOpen) return Verdict.Ignore("no wake word")
-        if (!looksLikeInstruction(t)) return Verdict.Ignore("not addressed to Nick")
+        // The wake word or the finger already opened this window: anything the person
+        // said into it is the request, even a single word ("next", "YouTube") or a long
+        // natural sentence the verb list does not know. Only room chatter stays out.
+        if (CHATTER.containsMatchIn(t)) return Verdict.Ignore("not addressed to Nick")
         return Verdict.Command(raw, "a request inside the conversation window")
     }
 }

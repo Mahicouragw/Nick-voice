@@ -54,7 +54,7 @@ const FILLER = new Set([
   'yes', 'yeah', 'yep', 'ya', 'yup', 'no', 'nope', 'na', 'ok', 'okay', 'k', 'kk', 'hmm', 'hmmm',
   'mm', 'umm', 'uh', 'ah', 'oh', 'hi', 'hey', 'hello', 'hallo', 'thanks', 'thank', 'you', 'thx',
   'please', 'fine', 'good', 'great', 'nice', 'cool', 'sure', 'right', 'really', 'wow', 'ohh',
-  'bye', 'goodbye', 'sorry', 'excuse', 'me', 'what', 'huh',
+  'bye', 'goodbye', 'sorry', 'excuse', 'me', 'what', 'huh', 'then',
   'సరే', 'అవును', 'కాదు', 'హా', 'ఓకే', 'థాంక్స్', 'నమస్తే', 'ఏం',
   'हाँ', 'हां', 'नहीं', 'ठीक', 'ओके', 'धन्यवाद', 'नमस्ते', 'क्या',
   'ஆம்', 'இல்லை', 'சரி', 'வணக்கம்',
@@ -233,7 +233,10 @@ export function judge(heard: string, hearing: Hearing = {}): Verdict {
 
   if (!hearing.windowOpen) return { kind: 'ignore', reason: 'no wake word' };
 
-  if (!looksLikeInstruction(t)) return { kind: 'ignore', reason: 'not addressed to Nick' };
+  // The wake word or the finger already opened this window: anything the person said into
+  // it is the request, even one word ("next", "YouTube") or a long sentence the verb list
+  // does not know. Only room chatter stays out.
+  if (CHATTER.test(t)) return { kind: 'ignore', reason: 'not addressed to Nick' };
 
   return { kind: 'command', text: raw, reason: 'a request inside the conversation window' };
 }

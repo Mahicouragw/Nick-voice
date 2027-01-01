@@ -2515,6 +2515,14 @@ test('only the phrase "Nivaro" wakes Nick — not greetings, agreement or ordina
   assert.equal(judge('he said open the door', { windowOpen: true }).kind, 'ignore', 'television dialogue stays out');
   assert.equal(judge('I think so', { windowOpen: true }).kind, 'ignore');
 
+  // POSITIVE — inside the window any real sentence is the request, even a short one
+  assert.equal(judge('next', { windowOpen: true }).kind, 'command', 'one-word commands run');
+  assert.equal(judge('YouTube', { windowOpen: true }).kind, 'command', 'an app name is a request');
+  assert.equal(judge('పాట వేయి', { windowOpen: true }).kind, 'command', 'a native language request runs');
+
+  // NEGATIVE — Nick's retry prompt is his own voice too
+  assert.equal(judge('Say it again.', { windowOpen: true, ownAck: ['Say it again.'] }).kind, 'ignore');
+
   // the press is the permission
   assert.equal(judge('yes', { pressed: true }).kind, 'command');
 

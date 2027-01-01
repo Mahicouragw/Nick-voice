@@ -96,3 +96,16 @@ test('online speech-to-text is told the wake name, and a quiet voice still trigg
   assert.match(cloud, /coerceIn\(SPEECH_MIN, SPEECH_MAX\)/, 'the gate follows the room noise');
   assert.match(wake, /fun wakeNearFront\(/, 'a filler before the name does not lose the wake');
 });
+
+test('a command capture does not record the own prompt and answers once', async () => {
+  const cloud = await readFile('android/app/src/main/java/com/nick/bridge/WakeCloud.kt', 'utf8');
+  const service = await readFile('android/app/src/main/java/com/nick/bridge/VoiceService.kt', 'utf8');
+  const wake = await readFile('android/app/src/main/java/com/nick/bridge/WakeWord.kt', 'utf8');
+  assert.match(cloud, /GUARD_FRAMES/, 'the capture ignores the first half second');
+  assert.match(cloud, /voiceFrames >= 4/, 'and needs real speech before silence can end it');
+  assert.match(service, /lastSpokenAt \+ 500L/, 'the microphone opens only after the prompt has left the air');
+  assert.match(service, /startCommandCapture\("own voice ignored"\)/, 'his own echo is retried without asking again');
+  assert.match(service, /for \(ack in acknowledgements\(\)\)/, 'the retry prompt is filtered as his own voice');
+  assert.ok(!/t\.length > 300/.test(wake), 'a long natural command is no longer refused');
+  assert.match(wake, /t\.length > 1200/, 'the same 1200 limit as the server');
+});

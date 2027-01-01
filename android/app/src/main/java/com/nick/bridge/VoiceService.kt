@@ -379,6 +379,9 @@ class VoiceService : Service() {
     @Volatile private var busy = false
     @Volatile private var speaking = false
 
+    /** When Nick's last spoken prompt ended — the microphone stays quiet for a moment after. */
+    @Volatile private var lastSpokenAt = 0L
+
     /**
      * When speech should certainly be over, computed from how much there is to say.
      *
@@ -523,6 +526,7 @@ class VoiceService : Service() {
                 runCatching { tts?.stop() }
                 focus(false)
                 speaking = false
+                lastSpokenAt = System.currentTimeMillis()
                 if (ackPending) onAckDone("speech deadline") else listen()
             }
 
@@ -598,6 +602,7 @@ class VoiceService : Service() {
                     }
                     override fun onDone(utteranceId: String?) {
                         speaking = false
+                        lastSpokenAt = System.currentTimeMillis()
                         focus(false)
                         /**
                          * This callback is the handover point.
@@ -619,6 +624,7 @@ class VoiceService : Service() {
                     @Deprecated("the platform still calls this one")
                     override fun onError(utteranceId: String?) {
                         speaking = false
+                        lastSpokenAt = System.currentTimeMillis()
                         focus(false)
                         Wake.stageFailed(Wake.Stage.ACK_DONE, "the speech engine failed")
                         if (ackPending) onAckDone("speech engine failed") else resume()
@@ -921,7 +927,14 @@ class VoiceService : Service() {
         }
         captureTimeout = watchdog
         main.postDelayed(watchdog, COMMAND_TIMEOUT_MS)
-        commandEars()
+        // The speaker just said "Yes, listening" (or "Say it again"). Its last 0.3 s still
+        // reaches the microphone, and starting the capture in that instant made the clip
+        // contain only Nick's own tail: the command was cut after 1.5 s of silence and
+        // answered with another "Say it again". Wait until his voice has left the air.
+        val wait = (lastSpokenAt + 500L - System.currentTimeMillis()).coerceIn(0L, 600L)
+        main.postDelayed({
+            if (token == captureToken && mode == Mode.COMMAND && isCapturing()) commandEars()
+        }, wait)
     }
 
     /** Pick the quiet online ears when possible; the phone recogniser is the fallback. */
@@ -1021,9 +1034,16 @@ class VoiceService : Service() {
             return
         }
         if (isOwnAcknowledgement(text)) {
-            // the command session caught the tail of the acknowledgement: ask, do not act
+            // the command session caught the tail of the acknowledgement or of the retry
+            // prompt. Nothing was said by the person, so do not tell them to say it again:
+            // open the microphone again, quietly, up to the normal attempt limit.
             Wake.stageFailed(Wake.Stage.RECOGNITION, "the session heard my own voice")
-            repeatCapture("own voice")
+            captureAttempt++
+            if (captureAttempt > MAX_CAPTURE_ATTEMPTS) {
+                captureFailed("only my own voice was heard", "own voice")
+                return
+            }
+            startCommandCapture("own voice ignored")
             return
         }
         Wake.stage(Wake.Stage.CAPTURE_END, text)
@@ -1907,14 +1927,19 @@ class VoiceService : Service() {
     /** Does this transcript match the sentence Nick himself just said? */
     private fun isOwnAcknowledgement(text: String): Boolean {
         val t = text.lowercase(Locale.ROOT).replace(Regex("[\\p{P}\\s]+"), " ").trim()
-        if (t.length > 40) return false
-        val mine = acknowledgement().lowercase(Locale.ROOT).replace(Regex("[\\p{P}\\s]+"), " ").trim()
-        if (t == mine) return true
-        // the recogniser drops or mangles a word: two thirds of the words is the same sentence
-        val words = mine.split(" ").filter { it.length > 1 }
-        if (words.isEmpty()) return false
-        val hit = words.count { t.contains(it) }
-        return hit >= 2 || (words.size == 1 && hit == 1)
+        if (t.length > 60 || t.isEmpty()) return false
+        // every sentence Nick may have just said: the acknowledgement and the retry prompt,
+        // in every language he speaks them in
+        for (ack in acknowledgements()) {
+            val mine = ack.lowercase(Locale.ROOT).replace(Regex("[\\p{P}\\s]+"), " ").trim()
+            if (t == mine) return true
+            // the recogniser drops or mangles a word: two thirds of the words is the same sentence
+            val words = mine.split(" ").filter { it.length > 1 }
+            if (words.isEmpty()) continue
+            val hit = words.count { t.contains(it) }
+            if (hit >= 2 || (words.size == 1 && hit == 1)) return true
+        }
+        return false
     }
 
     private fun acknowledgement(): String = when (Voice.remembered(this)?.substringBefore('-')) {
