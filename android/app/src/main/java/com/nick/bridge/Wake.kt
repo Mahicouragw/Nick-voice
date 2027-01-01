@@ -226,6 +226,14 @@ object Wake {
         log("failure: ${why.take(120)}")
     }
 
+    /** The microphone opened and is delivering audio: an old open error is no longer current. */
+    fun working() {
+        if (lastError != "none") {
+            lastError = "none"
+            log("microphone is working again")
+        }
+    }
+
     fun paused(reason: String = "engine paused") = log("listening paused ($reason)")
 
     /** The last [n] marks, oldest first, each with its clock time. */

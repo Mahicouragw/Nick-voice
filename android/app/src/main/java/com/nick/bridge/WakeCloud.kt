@@ -62,6 +62,8 @@ object WakeCloud {
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var lastDetection = 0L
     @Volatile private var pauseUploadUntil = 0L
+    /** the server and wake phrase the running loop was opened with */
+    @Volatile private var activeKey = ""
 
     /** Is there a server to ask? A saved URL is enough; it need not be connected yet. */
     fun available(ctx: Context): Boolean = !NickPrefs.url(ctx).isNullOrBlank()
@@ -74,18 +76,33 @@ object WakeCloud {
 
     fun start(ctx: Context, wake: (String?) -> Unit) {
         onWake = wake
-        wanted = true
-        if (running.get() || thread?.isAlive == true || capturingNow.get()) return
         val app = ctx.applicationContext
         val saved = NickPrefs.url(app)
         if (saved.isNullOrBlank()) {
+            wanted = false
             diag = "no server saved"
             return
         }
         val base = AgentHttp.base(saved)
+        val phrase = NickPrefs.wakeWord(app)
+        val key = "$base|$phrase"
+        val busy = running.get() || thread?.isAlive == true || capturingNow.get()
+        if (busy && activeKey == key) {
+            wanted = true
+            return
+        }
+        if (busy) {
+            // The phrase or the server changed in Settings: reopen with the new rule.
+            // Without this the loop kept matching the old phrase while Diagnostics
+            // already showed the new one, so the wake word read as completely deaf.
+            pause()
+            diag = "reopening for the new settings"
+        }
+        wanted = true
+        activeKey = key
         ready = true
         diag = "waiting for the wake word (online)"
-        val t = Thread({ loop(app, base, NickPrefs.wakeWord(app)) }, "nick-wake-cloud")
+        val t = Thread({ loop(app, base, phrase) }, "nick-wake-cloud")
         thread = t
         t.start()
     }
@@ -135,6 +152,7 @@ object WakeCloud {
                         continue
                     }
                     diag = "waiting for the wake word (online)"
+                    Wake.working()
                     backoff = 250L
 
                     val frame = ShortArray(FRAME)
@@ -228,6 +246,7 @@ object WakeCloud {
                     return@Thread
                 }
                 Wake.opening("online command")
+                Wake.working()
                 diag = "listening for your command (online)"
                 val maxFrames = (cap / FRAME_MS).toInt().coerceIn(20, (COMMAND_MAX_MS / FRAME_MS).toInt())
                 val frame = ShortArray(FRAME)
@@ -316,6 +335,7 @@ object WakeCloud {
                 val (front, rest) = WakeWord.wakeAtFront(text, wake)
                 if (!front) {
                     diag = "heard: \"${text.take(40)}\""
+                    Wake.rejected("not the phrase: \"${text.take(40)}\"")
                     return@Thread
                 }
                 val now = System.currentTimeMillis()

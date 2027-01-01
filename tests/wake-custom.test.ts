@@ -74,3 +74,10 @@ test('quiet ears never duck other audio, use plain MIC, and capture long command
   assert.match(cloud, /fun capture\(/, 'a long command or question is captured quietly');
   assert.match(service, /WakeCloud\.capture\(this, 30_000L\)/, 'the service uses the quiet ears for commands');
 });
+
+test('a new wake word in Settings reopens the online loop instead of matching the old one', async () => {
+  const cloud = await readFile('android/app/src/main/java/com/nick/bridge/WakeCloud.kt', 'utf8');
+  assert.match(cloud, /activeKey == key/, 'the running loop is only reused for the same phrase and server');
+  assert.match(cloud, /reopening for the new settings/, 'a changed phrase reopens the loop');
+  assert.match(cloud, /Wake\.rejected\("not the phrase/, 'a wrong phrase is counted in diagnostics');
+});
