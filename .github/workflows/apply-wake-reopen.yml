@@ -1,0 +1,23 @@
+name: Apply wake reopen patch
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Apply patch
+        run: |
+          set -euo pipefail
+          cat fix3.b64 | base64 -d | gunzip > /tmp/fix.patch
+          git apply --whitespace=nowarn /tmp/fix.patch
+          rm -f fix3.b64 .github/workflows/apply-wake-reopen.yml
+          git config user.name "Nick"
+          git config user.email "dev@nick.local"
+          git add -A
+          git commit -m "Reopen online ears when the wake word changes; count cloud rejections"
+          git push origin HEAD:main
