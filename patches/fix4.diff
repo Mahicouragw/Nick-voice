@@ -1,0 +1,77 @@
+diff --git a/server/llm.ts b/server/llm.ts
+index 80bf241..74db1d5 100644
+--- a/server/llm.ts
++++ b/server/llm.ts
+@@ -741,7 +741,10 @@ async function transcribeWithGroq(
+     process.env.GROQ_STT_MODEL || '',
+     'whisper-large-v3-turbo',
+     'whisper-large-v3',
+-    ...(lang === 'en' ? ['distil-whisper-large-v3-en'] : []),
++    // English-only, and the only Groq speech model with its own daily allowance
++    // left when the two multilingual ones are used up. It is safe for English
++    // speech and for a wake name, but not for Telugu or Hindi commands.
++    ...(lang === 'en' || hint ? ['distil-whisper-large-v3-en'] : []),
+   ]
+     .map((m) => m.trim())
+     .filter(Boolean);
+@@ -822,8 +825,8 @@ async function geminiTranscribeOnce(cfg: ProviderConfig, model: string, audio: U
+                 : {}),
+         },
+       }),
+-      // 12 seconds per model, so one hanging model leaves time for the next.
+-      signal: AbortSignal.timeout(12_000),
++      // 8 seconds per model, so one hanging model leaves time for the next.
++      signal: AbortSignal.timeout(8_000),
+     },
+   );
+   if (!res.ok) {
+@@ -849,7 +852,7 @@ async function transcribeWithGemini(
+   skipped?: Set<string>,
+ ): Promise<string> {
+   const first = modelFor(cfg).replace(/^models\//, '');
+-  const models = [...new Set([first, ...GEMINI_FALLBACKS].filter(Boolean))].slice(0, 3);
++  const models = [...new Set([first, ...GEMINI_FALLBACKS].filter(Boolean))].slice(0, 4);
+   const failures: string[] = [];
+   for (const model of models) {
+     const key = `gemini|${model}`;
+@@ -864,6 +867,8 @@ async function transcribeWithGemini(
+     } catch (err) {
+       const message = (err as Error).message;
+       failures.push(model === first && models.length === 1 ? message : `${model}: ${message}`);
++      // Free quota is counted per model, so a 429 on one Gemini model is a reason
++      // to try the next name, not to stop. A refused key is final.
+       if (/429|quota|rate.?limit|too many/i.test(message)) sttNoteFailure(key, message);
+       if (/401|403|unauthor|invalid api key|api key not valid/i.test(message)) break;
+     }
+@@ -908,6 +913,9 @@ async function openRouterAudioModels(cfg: ProviderConfig): Promise<string[]> {
+   }
+ }
+ 
++/** OpenRouter audio needs a paid balance; when it says so, do not retry for 30 minutes. */
++let orAudioBlockedUntil = 0;
++
+ /** OpenRouter audio input (input_audio), so a third key can transcribe when Groq is out. */
+ async function transcribeWithOpenRouter(
+   cfg: ProviderConfig,
+@@ -918,6 +926,9 @@ async function transcribeWithOpenRouter(
+   force = false,
+   skipped?: Set<string>,
+ ): Promise<string> {
++  if (Date.now() < orAudioBlockedUntil) {
++    throw new LlmError('audio input needs paid credit on this OpenRouter key (free audio is not offered)');
++  }
+   const models = await openRouterAudioModels(cfg);
+   if (!models.length) throw new LlmError('this key offers no free model that accepts audio');
+   const failures: string[] = [];
+@@ -966,6 +977,11 @@ async function transcribeWithOpenRouter(
+     if (!res.ok) {
+       const body = await res.text().catch(() => '');
+       const why = `${cfg.label} ${res.status}: ${body.slice(0, 160) || res.statusText}`;
++      if (res.status === 402 || /balance|credits?/i.test(body)) {
++        orAudioBlockedUntil = Date.now() + 30 * 60_000;
++        failures.push(`${cfg.label}: audio needs at least $0.50 credit on this key`);
++        break;
++      }
+       sttNoteFailure(`openrouter|${model}`, body || why);
+       failures.push(why);
+       continue;
