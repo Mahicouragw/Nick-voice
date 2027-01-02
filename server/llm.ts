@@ -490,23 +490,50 @@ async function listModels(cfg: ProviderConfig): Promise<string[]> {
 
 /* ------------------------------------------------------------------- talking */
 
+/**
+ * Gemini models to try when the configured one hangs or fails.
+ *
+ * `gemini-helium` defaults to HIGH thinking and can sit for 15+ seconds on a
+ * free key. A voice assistant cannot wait that long, so after one short timeout
+ * the server moves to a flash model that answers in about a second and remembers
+ * it for the life of the process.
+ */
+const GEMINI_FALLBACKS = ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-2.5-flash'];
+
 export async function chatWith(
   cfg: ProviderConfig,
   messages: Msg[],
   opts: { json?: boolean; temperature?: number; maxTokens?: number; timeoutMs?: number } = {},
 ): Promise<string> {
   let model = modelFor(cfg);
+  const tried = new Set<string>([model]);
+  let listed = false;
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 6; attempt++) {
     try {
-      return await requestOnce(cfg, model, messages, opts);
+      const text = await requestOnce(cfg, model, messages, opts);
+      return text;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      if (attempt > 0 || !isModelProblem(message)) throw err;
+      // Gemini: a timeout or server error is a reason to try the next free model,
+      // not a reason to fail the turn. A refused key is final.
+      if (cfg.id === 'gemini') {
+        if (/401|403|unauthor|invalid api key|api key not valid/i.test(message)) throw err;
+        const next = GEMINI_FALLBACKS.find((m) => !tried.has(m));
+        if (next) {
+          tried.add(next);
+          workingModel.set(cfg.id, next);
+          console.log(`  model: "${model}" failed (${message.slice(0, 80)}) → trying "${next}"`);
+          model = next;
+          continue;
+        }
+      }
+      if (listed || !isModelProblem(message)) throw err;
+      listed = true;
 
       const ids = await listModels(cfg);
       const better = preferredModel(ids, cfg.model, cfg.id);
-      if (!better || better === model) {
+      if (!better || tried.has(better)) {
         const offered = ids.slice(0, 15).join(', ');
         throw new LlmError(
           `${cfg.label} cannot use the model "${model}" on this key` +
@@ -517,6 +544,7 @@ export async function chatWith(
       }
       workingModel.set(cfg.id, better);
       console.log(`  model: "${model}" is not available on this key → using "${better}"`);
+      tried.add(better);
       model = better;
     }
   }
@@ -540,6 +568,7 @@ async function requestOnce(
   if (cfg.id === 'gemini') body.reasoning_effort = model.toLowerCase().includes('helium') ? 'minimal' : 'low';
   if (opts.json) body.response_format = { type: 'json_object' };
 
+  const timeoutMs = cfg.id === 'gemini' ? Math.min(opts.timeoutMs ?? 12000, 12000) : opts.timeoutMs ?? 20000;
   const call = async (payload: Record<string, unknown>) => {
     let host = cfg.baseUrl;
     try {
@@ -558,12 +587,14 @@ async function requestOnce(
         body: JSON.stringify(payload),
         // Twenty seconds, not forty-five: with four providers configured, a dead one at
         // the front of the chain used to cost three minutes before the working one was
-        // reached. A person reads three minutes as "it does not work".
-        signal: AbortSignal.timeout(opts.timeoutMs ?? 20000),
+        // reached. A person reads three minutes as "it does not work". Gemini gets
+        // 12 seconds so a hanging Helium leaves time to try a flash model inside the
+        // same check.
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (err) {
       const e = err as Error;
-      if (e.name === 'TimeoutError') throw new LlmError(`${cfg.label} timed out after ${Math.round((opts.timeoutMs ?? 45000) / 1000)}s`);
+      if (e.name === 'TimeoutError') throw new LlmError(`${cfg.label} timed out after ${Math.round(timeoutMs / 1000)}s`);
       throw new LlmError(
         `could not reach ${host} from this server (${e.message}). ` +
           'A sandboxed or firewalled host cannot call model APIs — a deployed instance can.',
@@ -677,8 +708,10 @@ export async function describeImage(
  * and deaf even when a second key (or second model) would have answered at once.
  */
 const sttCool = new Map<string, number>();
-const STT_COOL_MS = 5 * 60_000;
-const STT_RETRY_MS = 45_000;
+// Short cooldowns only: free speech quotas reset within a minute, so a long
+// lockout made the wake word deaf long after the provider was ready again.
+const STT_COOL_MS = 30_000;
+const STT_RETRY_MS = 8_000;
 
 function sttCooling(key: string, now = Date.now()): boolean {
   return (sttCool.get(key) ?? 0) > now;
@@ -690,7 +723,15 @@ function sttNoteFailure(key: string, message: string): void {
 }
 
 /** Groq speech-to-text: the configured model first, then the other Whisper models. */
-async function transcribeWithGroq(cfg: ProviderConfig, audio: Uint8Array, mime: string, hint: string, lang = ''): Promise<string> {
+async function transcribeWithGroq(
+  cfg: ProviderConfig,
+  audio: Uint8Array,
+  mime: string,
+  hint: string,
+  lang = '',
+  force = false,
+  skipped?: Set<string>,
+): Promise<string> {
   /**
    * Groq's rate limits are per model. When whisper-large-v3-turbo has used its daily
    * requests (RPD), whisper-large-v3 still answers — so a busy day no longer turns the
@@ -709,7 +750,10 @@ async function transcribeWithGroq(cfg: ProviderConfig, audio: Uint8Array, mime: 
   for (const model of models) {
     if (tried.has(model)) continue;
     tried.add(model);
-    if (sttCooling(`groq|${model}`)) continue;
+    if (!force && sttCooling(`groq|${model}`)) {
+      skipped?.add(cfg.id);
+      continue;
+    }
     const form = new FormData();
     form.append('file', new Blob([audio as unknown as BlobPart], { type: mime }), 'wake.wav');
     form.append('model', model);
@@ -744,8 +788,7 @@ function languageLine(lang: string): string {
   return l ? `The speaker is speaking ${LANG_NAME[l]}. Write the transcript in that language and its own script.` : '';
 }
 
-async function transcribeWithGemini(cfg: ProviderConfig, audio: Uint8Array, mime: string, hint: string, lang = ''): Promise<string> {
-  const model = modelFor(cfg).replace(/^models\//, '');
+async function geminiTranscribeOnce(cfg: ProviderConfig, model: string, audio: Uint8Array, mime: string, hint: string, lang: string): Promise<string> {
   const res = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`,
     {
@@ -779,14 +822,13 @@ async function transcribeWithGemini(cfg: ProviderConfig, audio: Uint8Array, mime
                 : {}),
         },
       }),
-      signal: AbortSignal.timeout(25_000),
+      // 12 seconds per model, so one hanging model leaves time for the next.
+      signal: AbortSignal.timeout(12_000),
     },
   );
   if (!res.ok) {
     const body = await res.text().catch(() => '');
-    const why = `${cfg.label} ${res.status}: ${body.slice(0, 180) || res.statusText}`;
-    sttNoteFailure('gemini', body || why);
-    throw new LlmError(why);
+    throw new LlmError(`${cfg.label} ${res.status}: ${body.slice(0, 180) || res.statusText}`);
   }
   const data = (await res.json()) as any;
   const parts = data?.candidates?.[0]?.content?.parts;
@@ -794,6 +836,39 @@ async function transcribeWithGemini(cfg: ProviderConfig, audio: Uint8Array, mime
     ? parts.map((p: any) => String(p?.text ?? '')).join(' ').trim()
     : '';
   return text.replace(/^["'`]+|["'`]+$/g, '').trim();
+}
+
+/** Gemini inline audio: try the current model, then the flash models that answer fast. */
+async function transcribeWithGemini(
+  cfg: ProviderConfig,
+  audio: Uint8Array,
+  mime: string,
+  hint: string,
+  lang = '',
+  force = false,
+  skipped?: Set<string>,
+): Promise<string> {
+  const first = modelFor(cfg).replace(/^models\//, '');
+  const models = [...new Set([first, ...GEMINI_FALLBACKS].filter(Boolean))].slice(0, 3);
+  const failures: string[] = [];
+  for (const model of models) {
+    const key = `gemini|${model}`;
+    if (!force && sttCooling(key)) {
+      skipped?.add(cfg.id);
+      continue;
+    }
+    try {
+      const text = await geminiTranscribeOnce(cfg, model, audio, mime, hint, lang);
+      if (model !== first) workingModel.set(cfg.id, model);
+      return text;
+    } catch (err) {
+      const message = (err as Error).message;
+      failures.push(model === first && models.length === 1 ? message : `${model}: ${message}`);
+      if (/429|quota|rate.?limit|too many/i.test(message)) sttNoteFailure(key, message);
+      if (/401|403|unauthor|invalid api key|api key not valid/i.test(message)) break;
+    }
+  }
+  throw new LlmError(failures.join(' · ') || `${cfg.label} speech-to-text is cooling down after a rate limit`);
 }
 
 let orAudioModels: { at: number; ids: string[] } | null = null;
@@ -834,12 +909,23 @@ async function openRouterAudioModels(cfg: ProviderConfig): Promise<string[]> {
 }
 
 /** OpenRouter audio input (input_audio), so a third key can transcribe when Groq is out. */
-async function transcribeWithOpenRouter(cfg: ProviderConfig, audio: Uint8Array, mime: string, hint: string, lang = ''): Promise<string> {
+async function transcribeWithOpenRouter(
+  cfg: ProviderConfig,
+  audio: Uint8Array,
+  mime: string,
+  hint: string,
+  lang = '',
+  force = false,
+  skipped?: Set<string>,
+): Promise<string> {
   const models = await openRouterAudioModels(cfg);
   if (!models.length) throw new LlmError('this key offers no free model that accepts audio');
   const failures: string[] = [];
-  for (const model of models.slice(0, 3)) {
-    if (sttCooling(`openrouter|${model}`)) continue;
+  for (const model of models.slice(0, 5)) {
+    if (!force && sttCooling(`openrouter|${model}`)) {
+      skipped?.add(cfg.id);
+      continue;
+    }
     const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
@@ -916,26 +1002,39 @@ export async function transcribeAny(
       'no speech key for the wake word — add a free Groq, Gemini or OpenRouter key in Settings → Keys',
     );
   }
-  const failures: string[] = [];
-  for (const cfg of capable) {
-    try {
-      if (cfg.id === 'groq') {
-        const text = await transcribeWithGroq(cfg, audio, mime, hint, language);
-        return { text, provider: cfg };
-      }
-      if (cfg.id === 'gemini') {
-        if (sttCooling('gemini')) {
-          failures.push(`${cfg.label}: cooling down after a rate limit`);
-          continue;
+  const run = async (
+    force: boolean,
+    skipped: Set<string>,
+  ): Promise<{ text: string; provider: ProviderConfig } | { failures: string[] }> => {
+    const failures: string[] = [];
+    for (const cfg of capable) {
+      if (force && !skipped.has(cfg.id)) continue;
+      try {
+        if (cfg.id === 'groq') {
+          const text = await transcribeWithGroq(cfg, audio, mime, hint, language, force, skipped);
+          return { text, provider: cfg };
         }
-        const text = await transcribeWithGemini(cfg, audio, mime, hint, language);
+        if (cfg.id === 'gemini') {
+          const text = await transcribeWithGemini(cfg, audio, mime, hint, language, force, skipped);
+          return { text, provider: cfg };
+        }
+        const text = await transcribeWithOpenRouter(cfg, audio, mime, hint, language, force, skipped);
         return { text, provider: cfg };
+      } catch (err) {
+        failures.push(`${cfg.label}: ${(err as Error).message}`);
       }
-      const text = await transcribeWithOpenRouter(cfg, audio, mime, hint, language);
-      return { text, provider: cfg };
-    } catch (err) {
-      failures.push(`${cfg.label}: ${(err as Error).message}`);
     }
+    return { failures };
+  };
+  // A short cooldown saves a wasted request. It must never turn the wake word
+  // off: if every usable provider was skipped, ask them again right now.
+  const skipped = new Set<string>();
+  const first = await run(false, skipped);
+  if ('text' in first) return first;
+  if (skipped.size) {
+    const second = await run(true, skipped);
+    if ('text' in second) return second;
+    throw new LlmError([...first.failures, ...second.failures].join(' · '));
   }
-  throw new LlmError(failures.join(' · '));
+  throw new LlmError(first.failures.join(' · '));
 }
