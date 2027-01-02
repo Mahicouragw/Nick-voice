@@ -1,4 +1,4 @@
-name: Apply speed patch
+name: Apply language and TTS patch
 on:
   workflow_dispatch:
 jobs:
@@ -10,13 +10,24 @@ jobs:
       - uses: actions/checkout@v4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Apply patch
+      - name: Decode patches
         run: |
-          git apply --whitespace=nowarn patches/speed.diff
+          set -euo pipefail
+          for f in patches/lang/*.b64; do
+            base64 -d "$f" | gunzip > "${f%.b64}.diff"
+          done
+      - name: Apply patches
+        run: |
+          set -euo pipefail
+          for f in patches/lang/*.diff; do
+            echo "applying $f"
+            git apply --whitespace=nowarn "$f"
+          done
       - name: Commit
         run: |
+          set -euo pipefail
           git config user.email "freebuff@freebuff.com"
           git config user.name "Freebuff"
           git add -A
-          git commit -m "Apply speed patch" || echo "nothing to commit"
+          git commit -m "Fix language recognition, TTS voice and model defaults" || echo "nothing to commit"
           git push
