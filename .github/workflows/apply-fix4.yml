@@ -1,0 +1,23 @@
+name: Apply fix 4
+on:
+  workflow_dispatch:
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Decode and apply
+        run: |
+          set -euo pipefail
+          base64 -d patches/fix4.b64 | gunzip > patches/fix4.diff
+          git apply --whitespace=nowarn patches/fix4.diff
+      - name: Commit
+        run: |
+          set -euo pipefail
+          git config user.email "freebuff@freebuff.com"
+          git config user.name "Freebuff"
+          git add -A
+          git commit -m "STT: distil wake fallback, try all Gemini models, OpenRouter credit stop" || echo "nothing to commit"
+          git push
