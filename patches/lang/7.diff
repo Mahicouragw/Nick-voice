@@ -1,0 +1,165 @@
+diff --git a/server/llm.ts b/server/llm.ts
+index 5fc8e8e..5bc1084 100644
+--- a/server/llm.ts
++++ b/server/llm.ts
+@@ -11,6 +11,8 @@
+  *   OPENAI_BASE_URL+OPENAI_API_KEY  anything else that speaks /chat/completions.
+  */
+ 
++import { LANG_NAME, langOfTag } from '../shared/lang.ts';
++
+ export interface ProviderConfig {
+   id: string;
+   label: string;
+@@ -95,7 +97,7 @@ export function allProviders(env: Record<string, string | undefined> = process.e
+       label: 'Google Gemini (free tier)',
+       baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+       apiKey: gemini,
+-      model: env.GEMINI_MODEL || 'gemini-3.6-flash',
++      model: env.GEMINI_MODEL || 'gemini-helium',
+       vision: true,
+       signup: 'https://aistudio.google.com/apikey',
+       free: 'generous daily free quota',
+@@ -117,6 +119,8 @@ export function allProviders(env: Record<string, string | undefined> = process.e
+         .map((m) => m.trim())
+         .filter(Boolean)
+         .concat([
++          // January 2027: Qwen 3.8 accepts images on Groq and is the newest free model that sees
++          'qwen/qwen3.8-27b',
+           'meta-llama/llama-4-scout-17b-16e-instruct',
+           'meta-llama/llama-4-maverick-17b-128e-instruct',
+           'llama-3.2-11b-vision-preview',
+@@ -139,9 +143,11 @@ export function allProviders(env: Record<string, string | undefined> = process.e
+         .map((m) => m.trim())
+         .filter(Boolean)
+         .concat([
+-          'google/gemma-3-27b-it:free',
+-          'qwen/qwen2.5-vl-72b-instruct:free',
+-          'meta-llama/llama-3.2-11b-vision-instruct:free',
++          // January 2027 free models that see (and the Omni also hears audio)
++          'google/gemma-4-31b-it:free',
++          'nvidia/nemotron-3.5-super-vl:free',
++          'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
++          'google/gemma-4-26b-a4b-it:free',
+         ]),
+       signup: 'https://openrouter.ai/keys',
+       free: 'models with :free suffix cost nothing, several of them see',
+@@ -345,7 +351,10 @@ export function preferredModel(ids: string[], wanted?: string, providerId?: stri
+     if (s.includes('llama')) n += 25;
+     if (s.includes('gemma')) n += 25;
+     if (s.includes('instruct')) n += 12;
+-    if (s.includes('hydrogen')) n += 20;         // Gemini's 2026 free models
++    if (s.includes('helium')) n += 75;           // Gemini's Jan 2027 free flagship successsor
++    if (s.includes('hydrogen')) n += 30;         // Gemini's 2026 free models
++    if (s.includes('glm')) n += 30;
++    if (s.includes('intellect') || s.includes('particle')) n += 25;
+     // a newer version of the same family is the safer choice: 3.6 over 2.5
+     const version = s.match(/(\d+)(?:\.(\d+))?/);
+     if (version) n += Math.min(24, Number(version[1]) * 4 + Number(version[2] ?? 0));
+@@ -678,16 +687,17 @@ function sttNoteFailure(key: string, message: string): void {
+ }
+ 
+ /** Groq speech-to-text: the configured model first, then the other Whisper models. */
+-async function transcribeWithGroq(cfg: ProviderConfig, audio: Uint8Array, mime: string, hint: string): Promise<string> {
++async function transcribeWithGroq(cfg: ProviderConfig, audio: Uint8Array, mime: string, hint: string, lang = ''): Promise<string> {
+   /**
+    * Groq's rate limits are per model. When whisper-large-v3-turbo has used its daily
+-   * requests (RPD), whisper-large-v3 and distil-whisper-large-v3-en still answer — so a
+-   * busy day no longer turns the wake word off. */
++   * requests (RPD), whisper-large-v3 still answers — so a busy day no longer turns the
++   * wake word off. The distil model is English-only: it turned Telugu speech into
++   * English gibberish and is used only when the person is speaking English. */
+   const models = [
+     process.env.GROQ_STT_MODEL || '',
+     'whisper-large-v3-turbo',
+     'whisper-large-v3',
+-    'distil-whisper-large-v3-en',
++    ...(lang === 'en' ? ['distil-whisper-large-v3-en'] : []),
+   ]
+     .map((m) => m.trim())
+     .filter(Boolean);
+@@ -701,6 +711,9 @@ async function transcribeWithGroq(cfg: ProviderConfig, audio: Uint8Array, mime:
+     form.append('file', new Blob([audio as unknown as BlobPart], { type: mime }), 'wake.wav');
+     form.append('model', model);
+     form.append('response_format', 'json');
++    // A language tag makes Whisper transcribe Telugu as Telugu instead of guessing English
++    // or Hindi from the accent. Auto with no known language leaves Whisper to detect it.
++    if (lang && lang !== 'auto') form.append('language', lang);
+     if (hint) form.append('prompt', `The speaker may say the name "${hint}" first.`);
+     const res = await fetch(`${cfg.baseUrl}/audio/transcriptions`, {
+       method: 'POST',
+@@ -723,7 +736,12 @@ async function transcribeWithGroq(cfg: ProviderConfig, audio: Uint8Array, mime:
+ }
+ 
+ /** Gemini inline audio: the flash models accept a short clip and answer with the words. */
+-async function transcribeWithGemini(cfg: ProviderConfig, audio: Uint8Array, mime: string, hint: string): Promise<string> {
++function languageLine(lang: string): string {
++  const l = langOfTag(lang);
++  return l ? `The speaker is speaking ${LANG_NAME[l]}. Write the transcript in that language and its own script.` : '';
++}
++
++async function transcribeWithGemini(cfg: ProviderConfig, audio: Uint8Array, mime: string, hint: string, lang = ''): Promise<string> {
+   const model = modelFor(cfg).replace(/^models\//, '');
+   const res = await fetch(
+     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`,
+@@ -738,6 +756,7 @@ async function transcribeWithGemini(cfg: ProviderConfig, audio: Uint8Array, mime
+                 text:
+                   'Transcribe this short audio clip exactly as spoken. Return only the words, ' +
+                   'with no quotes, labels or commentary. If there is no clear speech, return an empty string.' +
++                  (lang && lang !== 'auto' ? ` ${languageLine(lang)}` : '') +
+                   (hint ? ` The speaker may say the name "${hint}" first.` : ''),
+               },
+               { inline_data: { mime_type: mime, data: Buffer.from(audio).toString('base64') } },
+@@ -801,7 +820,7 @@ async function openRouterAudioModels(cfg: ProviderConfig): Promise<string[]> {
+ }
+ 
+ /** OpenRouter audio input (input_audio), so a third key can transcribe when Groq is out. */
+-async function transcribeWithOpenRouter(cfg: ProviderConfig, audio: Uint8Array, mime: string, hint: string): Promise<string> {
++async function transcribeWithOpenRouter(cfg: ProviderConfig, audio: Uint8Array, mime: string, hint: string, lang = ''): Promise<string> {
+   const models = await openRouterAudioModels(cfg);
+   if (!models.length) throw new LlmError('this key offers no free model that accepts audio');
+   const failures: string[] = [];
+@@ -827,6 +846,7 @@ async function transcribeWithOpenRouter(cfg: ProviderConfig, audio: Uint8Array,
+                 text:
+                   'Transcribe this short audio clip exactly as spoken. Return only the words, ' +
+                   'with no quotes, labels or commentary. If there is no clear speech, return an empty string.' +
++                  (lang && lang !== 'auto' ? ` ${languageLine(lang)}` : '') +
+                   (hint ? ` The speaker may say the name "${hint}" first.` : ''),
+               },
+               {
+@@ -866,9 +886,13 @@ export async function transcribeAny(
+   mime = 'audio/wav',
+   /** the wake name the phone is waiting for; only a transcription hint, never a filter */
+   hint = '',
++  /** BCP-47 tag of the language the person is speaking, e.g. "te-IN"; empty = auto */
++  lang = '',
+ ): Promise<{ text: string; provider: ProviderConfig }> {
+   // Groq first: it is the fastest speech-to-text. Gemini's inline audio is second, and
+   // OpenRouter's free audio-input models are the third path.
++  const iso = String(lang || '').trim().toLowerCase().split(/[-_]/)[0];
++  const language = iso && iso !== 'auto' ? iso : '';
+   const rank = (id: string) => (id === 'groq' ? 0 : id === 'gemini' ? 1 : id === 'openrouter' ? 2 : 9);
+   const capable = providers
+     .filter((p) => p.id === 'groq' || p.id === 'gemini' || p.id === 'openrouter')
+@@ -882,7 +906,7 @@ export async function transcribeAny(
+   for (const cfg of capable) {
+     try {
+       if (cfg.id === 'groq') {
+-        const text = await transcribeWithGroq(cfg, audio, mime, hint);
++        const text = await transcribeWithGroq(cfg, audio, mime, hint, language);
+         return { text, provider: cfg };
+       }
+       if (cfg.id === 'gemini') {
+@@ -890,10 +914,10 @@ export async function transcribeAny(
+           failures.push(`${cfg.label}: cooling down after a rate limit`);
+           continue;
+         }
+-        const text = await transcribeWithGemini(cfg, audio, mime, hint);
++        const text = await transcribeWithGemini(cfg, audio, mime, hint, language);
+         return { text, provider: cfg };
+       }
+-      const text = await transcribeWithOpenRouter(cfg, audio, mime, hint);
++      const text = await transcribeWithOpenRouter(cfg, audio, mime, hint, language);
+       return { text, provider: cfg };
+     } catch (err) {
+       failures.push(`${cfg.label}: ${(err as Error).message}`);

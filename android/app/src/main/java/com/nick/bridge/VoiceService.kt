@@ -102,7 +102,7 @@ class VoiceService : Service() {
         private const val ACK_DEADLINE_MS = 4_000L
 
         /** How long a command capture may run before it is a failure with a sentence. */
-        private const val COMMAND_TIMEOUT_MS = 20_000L
+        private const val COMMAND_TIMEOUT_MS = 35_000L
 
         /** The phrase, the acknowledgement, three tries, then the conversation ends. */
         private const val MAX_CAPTURE_ATTEMPTS = 3
@@ -594,7 +594,9 @@ class VoiceService : Service() {
 
         tts = TextToSpeech(this) { code ->
             if (code == TextToSpeech.SUCCESS) {
-                applyLanguage(Voice.remembered(this) ?: "en-IN")
+                // Do not pick a language at startup: the remembered language may be stale or
+                // the phone may lack that voice, which produced "no English voice" before
+                // anyone had said a word. The language is chosen when there is text to say.
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         speaking = true
@@ -813,6 +815,16 @@ class VoiceService : Service() {
         firstFrameAt = 0L
         pressNow = false
         pendingWakeCommand = command?.trim()?.takeIf { it.isNotEmpty() && !WakeWord.isFiller(it) }
+        // The language of the request is known before anything is answered: remember it so
+        // the acknowledgement and the reply use the same language as the person.
+        pendingWakeCommand?.let { said ->
+            val heard = Voice.detect(said)
+            Voice.remember(this, heard)
+            if (Voice.choice(this) == Voice.Choice.AUTO && heard != "en-IN") {
+                pinnedLang = heard
+                autoAt = 0
+            }
+        }
         awakeUntil = now + NickPrefs.awakeMs(this)
         Wake.detected("${NickPrefs.wakeWord(this)} ($engine)")
         Wake.stage(Wake.Stage.WAKE, engine)
@@ -841,6 +853,13 @@ class VoiceService : Service() {
         ackPending = true
         handoverEnds = false
         setState(State.ACKNOWLEDGMENT)
+        // The name and the request in one breath: do not talk over the person. Run the
+        // request straight away, with no "Yes, listening" on top of their sentence.
+        if (pendingWakeCommand != null) {
+            Wake.log("the name and the request came in one breath — no acknowledgement spoken")
+            onAckDone("one breath")
+            return
+        }
         val said = acknowledgement()
         Wake.acknowledging(said)
         Wake.stage(Wake.Stage.ACK_START, said)
@@ -862,7 +881,7 @@ class VoiceService : Service() {
             onAckDone("muted")
             return
         }
-        speak(said, Voice.remembered(this) ?: Voice.speechTag(this, said))
+        speak(said, langTag())
     }
 
     /** The acknowledgement is over (spoken, muted, or abandoned). Act on what it was for. */
@@ -1067,6 +1086,9 @@ class VoiceService : Service() {
         Wake.transcript(text)
         if (Voice.choice(this) == Voice.Choice.AUTO) {
             val heardLang = Voice.detect(text)
+            // Remember what the person actually used (including English) so the next
+            // speech-to-text call is asked for the same language and does not guess.
+            Voice.remember(this, heardLang)
             if (heardLang != "en-IN") {
                 pinnedLang = heardLang
                 autoAt = 0
@@ -1176,7 +1198,7 @@ class VoiceService : Service() {
             onAckDone("retry, muted")
             return
         }
-        speak(again, Voice.remembered(this) ?: Voice.speechTag(this, again))
+        speak(again, langTag())
     }
 
     /** A capture that cannot continue, in words a person can act on. */
@@ -1215,7 +1237,7 @@ class VoiceService : Service() {
             finishConversation("gave up")
             return
         }
-        speak(done, Voice.remembered(this) ?: Voice.speechTag(this, done))
+        speak(done, langTag())
     }
 
     /**
@@ -1593,6 +1615,13 @@ class VoiceService : Service() {
     private var lastErr = "none"      // the last error, by name
     @Volatile private var usingGoogle = false  // pinned to Speech services by Google
 
+    /** Auto tries the languages in turn: the one that fails is not asked for again. */
+    private fun rotateAutoLang() {
+        if (Voice.choice(this) == Voice.Choice.AUTO && pinnedLang == null) {
+            autoAt = (autoAt + 1) % autoLangs.size
+        }
+    }
+
     private fun quietFailure() {
         backoff = if (backoff == 0L) 800 else (backoff * 2).coerceAtMost(8_000)
     }
@@ -1910,7 +1939,20 @@ class VoiceService : Service() {
         Wake.stageFailed(Wake.Stage.RECOGNITION, lastErr)
         when (error) {
             SpeechRecognizer.ERROR_NO_MATCH,
-            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> captureFailed("nothing was recognised", "no match")
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                // In Auto the first language may not be installed on this phone (Telugu is
+                // tried first): move to the next one instead of asking for the same
+                // missing language on every retry.
+                rotateAutoLang()
+                captureFailed("nothing was recognised", "no match")
+            }
+            12, 13 -> {
+                rotateAutoLang()
+                quietFailure()
+                discarding()
+                build()
+                if (captureAttempt < MAX_CAPTURE_ATTEMPTS - 1) repeatCapture("language unavailable") else captureFailed("this phone cannot recognise that language", "language")
+            }
             SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                 setState(State.MICROPHONE_OFF)
                 tapToRestore("Nick needs the microphone")
@@ -1950,7 +1992,7 @@ class VoiceService : Service() {
      * said yet.
      */
     private fun line(en: String, te: String, hi: String, ta: String, kn: String, ml: String): String =
-        when (Voice.remembered(this)?.substringBefore('-')) {
+        when (langTag().substringBefore('-')) {
             "te" -> te
             "hi" -> hi
             "ta" -> ta
@@ -1988,7 +2030,7 @@ class VoiceService : Service() {
         return false
     }
 
-    private fun acknowledgement(): String = when (Voice.remembered(this)?.substringBefore('-')) {
+    private fun acknowledgement(): String = when (langTag().substringBefore('-')) {
         "te" -> "అవును, వింటున్నాను."
         "hi" -> "हाँ, सुन रहा हूँ।"
         "ta" -> "சொல்லுங்க, கேட்கிறேன்."
@@ -2001,7 +2043,7 @@ class VoiceService : Service() {
     }
 
     /** "I heard you, the server is waking up" — in the language of the conversation. */
-    private fun oneMoment(): String = when (Voice.remembered(this)?.substringBefore('-')) {
+    private fun oneMoment(): String = when (langTag().substringBefore('-')) {
         "te" -> "ఒక్క క్షణం."
         "hi" -> "एक पल।"
         "ta" -> "ஒரு நிமிடம்."
@@ -2089,6 +2131,7 @@ class VoiceService : Service() {
         // the one sound in the app: a soft tink that the request was taken (no device tones)
         if (NickPrefs.beepStart(this)) Sounds.start()
         saidLang = Voice.tagFor(this, goal)
+        Voice.remember(this, saidLang)
         note("working: $goal")
         // from here the sentence is being carried out; the microphone is not needed until the
         // result has been spoken, and the conversation stays open until then
@@ -2271,6 +2314,9 @@ class VoiceService : Service() {
      */
     private var focused = false
 
+    /** The conversation's language for the short phrases Nick says himself. */
+    private fun langTag(): String = Voice.conversationTag(this)
+
     /** a real listener, because a null one is a null pointer on some Android versions */
     private val focusListener = android.media.AudioManager.OnAudioFocusChangeListener { }
 
@@ -2293,37 +2339,44 @@ class VoiceService : Service() {
     private fun applyLanguage(tag: String) {
         val engine = tts ?: return
         val wanted = Locale.forLanguageTag(tag)
-        val available = runCatching { engine.isLanguageAvailable(wanted) }
-            .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
-        val speech = wanted
-        runCatching { engine.language = speech }
-        if (available < TextToSpeech.LANG_AVAILABLE) note("no ${wanted.displayLanguage} voice — check Settings → Voice")
-
-        /**
-         * The best voice the phone already has — no key, no quota, no subscription.
-         *
-         * Android ships several voices per language and the difference between them is the
-         * difference between a robot and a person: the network ("hd"/"wavenet"/"neural")
-         * voices of Speech services by Google are far better than the compact offline ones,
-         * and they are free. This picks the highest-quality voice for the language, keeps
-         * the offline voice when no network voice exists (so it still talks on a train), and
-         * speaks at 95 % — a person's pace, not a radio's.
-         */
+        if (wanted.language.isBlank()) return
         runCatching {
             val voices = engine.voices.orEmpty()
+            val matching = voices.filter { it.locale.language == wanted.language }
+            val available = runCatching { engine.isLanguageAvailable(wanted) }
+                .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+            val supported = available >= TextToSpeech.LANG_AVAILABLE || matching.isNotEmpty()
+            if (!supported) {
+                // Never force an unsupported locale into the engine: it leaves the previous
+                // voice (English or Hindi) reading this language, which is the "terrible"
+                // sound people hear. Keep the last good voice and log the fact.
+                Wake.log("no ${wanted.displayLanguage} voice on this phone — keeping the current voice")
+                return@runCatching
+            }
+            val set = runCatching { engine.language = wanted }
+                .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+            if (set < TextToSpeech.LANG_AVAILABLE && matching.isEmpty()) {
+                Wake.log("this phone has no ${wanted.displayLanguage} voice — install it in Settings → Text-to-speech")
+                return@runCatching
+            }
+            /**
+             * The best voice the phone already has — no key, no quota, no subscription.
+             * Network ("hd"/"wavenet"/"neural") voices sound far better than compact offline
+             * ones, so they rank above the offline voice; the exact region ranks above a
+             * same-language voice from another country.
+             */
             fun score(v: android.speech.tts.Voice): Int {
                 var n = v.quality * 10
                 val name = v.name.lowercase(Locale.ROOT)
                 if (listOf("network", "wavenet", "neural", "hd").any { name.contains(it) }) n += 12
                 if (name.contains("compact")) n -= 15
                 if (!v.isNetworkConnectionRequired) n += 6
-                if (v.locale == speech) n += 8
+                if (v.locale == wanted) n += 8
                 return n
             }
-            val best = voices
-                .filter { it.locale.language == speech.language && !it.isNetworkConnectionRequired }
-                .plus(voices.filter { it.locale.language == speech.language && it.isNetworkConnectionRequired })
-                .maxByOrNull { score(it) }
+            val best = matching.sortedByDescending { score(it) }
+                .firstOrNull { it.locale.country == wanted.country }
+                ?: matching.maxByOrNull { score(it) }
             if (best != null) engine.voice = best
             engine.setSpeechRate(NickPrefs.speechRate(this) / 100f)
             engine.setPitch(1.0f)

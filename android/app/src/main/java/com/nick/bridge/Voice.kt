@@ -123,11 +123,28 @@ object Voice {
      * was chosen by the reply.
      */
     fun speechTag(ctx: Context, text: String, hinted: String? = null): String {
-        if (!hinted.isNullOrBlank()) return hinted
+        // The letters of the sentence decide the voice first: a Telugu sentence can only be
+        // read aloud by a Telugu voice, whatever tag the server guessed for the reply.
         val letters = detect(text)
-        val remembered = remembered(ctx)
         if (letters != "en-IN") return letters
-        return if (remembered != null && remembered != "en-IN") remembered else "en-IN"
+        if (!hinted.isNullOrBlank()) return hinted
+        return conversationTag(ctx)
+    }
+
+    /** The language the conversation is in right now — for the short phrases Nick says himself. */
+    fun conversationTag(ctx: Context): String =
+        remembered(ctx) ?: choice(ctx).tag.takeIf { it.isNotBlank() } ?: "en-IN"
+
+    /**
+     * The language tag to ask speech-to-text for.
+     *
+     * An explicit choice is sent as-is. In Auto a remembered language is sent, and with no
+     * history it is left empty so the server lets Whisper detect the language by itself.
+     */
+    fun sttLang(ctx: Context): String {
+        val chosen = choice(ctx)
+        if (chosen != Choice.AUTO) return chosen.tag
+        return remembered(ctx) ?: ""
     }
 
     /**

@@ -1,0 +1,17 @@
+diff --git a/server/index.ts b/server/index.ts
+index fc5bd9a..58c1093 100644
+--- a/server/index.ts
++++ b/server/index.ts
+@@ -1203,8 +1203,11 @@ app.post(
+     // spelling, so a short word said quietly on an Indian phone is not written as
+     // some other English word that merely sounds like it.
+     const wake = String((req.query as any)?.wake ?? '').trim().slice(0, 40);
++    // The language the person is speaking (te-IN, hi-IN, ...). Without it Whisper
++    // guessed from the accent and wrote Telugu as English or Hindi.
++    const lang = String((req.query as any)?.lang ?? '').trim().slice(0, 16);
+     try {
+-      const { text, provider } = await transcribeAny(providers, new Uint8Array(audio), 'audio/wav', wake);
++      const { text, provider } = await transcribeAny(providers, new Uint8Array(audio), 'audio/wav', wake, lang);
+       res.json({ text, provider: provider.id });
+     } catch (err) {
+       res.status(503).json({ error: (err as Error).message });

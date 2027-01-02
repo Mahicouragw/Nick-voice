@@ -163,16 +163,19 @@ object AgentHttp {
      * successful answer that contained no words, which is different and must not trigger a
      * back-off. Short timeouts on purpose: the wake loop is waiting on this.
      */
-    fun transcribe(base: String, wav: ByteArray, wake: String = ""): String? {
+    fun transcribe(base: String, wav: ByteArray, wake: String = "", lang: String = ""): String? {
         val http = OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
             .build()
-        val hint = if (wake.isBlank()) "" else "?wake=" + java.net.URLEncoder.encode(wake, "UTF-8")
+        val query = buildList {
+            if (wake.isNotBlank()) add("wake=" + java.net.URLEncoder.encode(wake, "UTF-8"))
+            if (lang.isNotBlank()) add("lang=" + java.net.URLEncoder.encode(lang, "UTF-8"))
+        }.joinToString("&").let { if (it.isBlank()) "" else "?$it" }
         return try {
             val request = Request.Builder()
-                .url("$base/api/transcribe$hint")
+                .url("$base/api/transcribe$query")
                 .post(wav.toRequestBody("audio/wav".toMediaType()))
                 .build()
             http.newCall(request).execute().use { response ->

@@ -321,7 +321,9 @@ object WakeCloud {
                 if (System.currentTimeMillis() >= pauseUploadUntil) {
                     // a command is not the wake word: no name hint here, so the words are the
                     // person's sentence and not "Shop ..." from the prompt
-                    text = AgentHttp.transcribe(base, wav)
+                    // Tell the server the language of the conversation (Telugu, Hindi, ...)
+                    // so the person's sentence comes back in that language, not guessed English.
+                    text = AgentHttp.transcribe(base, wav, "", Voice.sttLang(app))
                 }
                 var source = "online"
                 if (text == null) {

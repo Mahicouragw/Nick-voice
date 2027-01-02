@@ -424,7 +424,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     /** The same word the service says, so the toggle can be heard before it is relied on. */
-    private fun acknowledgement(): String = when (Voice.remembered(this)?.substringBefore('-')) {
+    private fun acknowledgement(): String = when (Voice.conversationTag(this).substringBefore('-')) {
         "te" -> "చెప్పండి"
         "hi" -> "हाँ, बोलिए"
         "ta" -> "சொல்லுங்க"
