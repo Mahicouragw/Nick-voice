@@ -1,4 +1,4 @@
-name: Apply fix 4
+name: Apply fix 5
 on:
   workflow_dispatch:
 jobs:
@@ -11,13 +11,13 @@ jobs:
       - name: Decode and apply
         run: |
           set -euo pipefail
-          base64 -d patches/fix4.b64 | gunzip > patches/fix4.diff
-          git apply --whitespace=nowarn patches/fix4.diff
+          base64 -d patches/fix5.b64 | gunzip > patches/fix5.diff
+          git apply --whitespace=nowarn patches/fix5.diff
       - name: Commit
         run: |
           set -euo pipefail
           git config user.email "freebuff@freebuff.com"
           git config user.name "Freebuff"
           git add -A
-          git commit -m "STT: distil wake fallback, try all Gemini models, OpenRouter credit stop" || echo "nothing to commit"
+          git commit -m "Gemini fallback: use gemini-3.5-flash-lite instead of retired 2.5" || echo "nothing to commit"
           git push
