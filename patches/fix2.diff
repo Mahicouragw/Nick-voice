@@ -1,0 +1,47 @@
+diff --git a/android/app/src/main/java/com/nick/bridge/VoiceService.kt b/android/app/src/main/java/com/nick/bridge/VoiceService.kt
+index a45f606..f566e19 100644
+--- a/android/app/src/main/java/com/nick/bridge/VoiceService.kt
++++ b/android/app/src/main/java/com/nick/bridge/VoiceService.kt
+@@ -2353,7 +2353,7 @@ class VoiceService : Service() {
+                 Wake.log("no ${wanted.displayLanguage} voice on this phone — keeping the current voice")
+                 return@runCatching
+             }
+-            val set = runCatching { engine.language = wanted }
++            val set = runCatching { engine.setLanguage(wanted) }
+                 .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+             if (set < TextToSpeech.LANG_AVAILABLE && matching.isEmpty()) {
+                 Wake.log("this phone has no ${wanted.displayLanguage} voice — install it in Settings → Text-to-speech")
+diff --git a/server/llm.ts b/server/llm.ts
+index 5bc1084..1860f38 100644
+--- a/server/llm.ts
++++ b/server/llm.ts
+@@ -535,6 +535,9 @@ async function requestOnce(
+     temperature: opts.temperature ?? 0.2,
+     max_tokens: opts.maxTokens ?? 1200,
+   };
++  // Gemini Helium defaults to HIGH thinking, which takes 15+ seconds for a one-word reply.
++  // Minimal/low keeps the newest model fast enough to be a voice assistant.
++  if (cfg.id === 'gemini') body.reasoning_effort = model.toLowerCase().includes('helium') ? 'minimal' : 'low';
+   if (opts.json) body.response_format = { type: 'json_object' };
+ 
+   const call = async (payload: Record<string, unknown>) => {
+@@ -763,7 +766,18 @@ async function transcribeWithGemini(cfg: ProviderConfig, audio: Uint8Array, mime
+             ],
+           },
+         ],
+-        generationConfig: { temperature: 0 },
++        generationConfig: {
++          temperature: 0,
++          // Transcribing a clip is not a reasoning task: use the lowest thinking level so
++          // the newest Gemini model answers in about a second instead of timing out.
++          ...(model.toLowerCase().includes('helium')
++            ? { thinkingConfig: { thinkingLevel: 'minimal' } }
++            : /gemini-(3|4)/.test(model.toLowerCase())
++              ? { thinkingConfig: { thinkingLevel: 'low' } }
++              : model.toLowerCase().includes('gemini-2.5')
++                ? { thinkingConfig: { thinkingBudget: 0 } }
++                : {}),
++        },
+       }),
+       signal: AbortSignal.timeout(25_000),
+     },

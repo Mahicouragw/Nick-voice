@@ -535,6 +535,9 @@ async function requestOnce(
     temperature: opts.temperature ?? 0.2,
     max_tokens: opts.maxTokens ?? 1200,
   };
+  // Gemini Helium defaults to HIGH thinking, which takes 15+ seconds for a one-word reply.
+  // Minimal/low keeps the newest model fast enough to be a voice assistant.
+  if (cfg.id === 'gemini') body.reasoning_effort = model.toLowerCase().includes('helium') ? 'minimal' : 'low';
   if (opts.json) body.response_format = { type: 'json_object' };
 
   const call = async (payload: Record<string, unknown>) => {
@@ -763,7 +766,18 @@ async function transcribeWithGemini(cfg: ProviderConfig, audio: Uint8Array, mime
             ],
           },
         ],
-        generationConfig: { temperature: 0 },
+        generationConfig: {
+          temperature: 0,
+          // Transcribing a clip is not a reasoning task: use the lowest thinking level so
+          // the newest Gemini model answers in about a second instead of timing out.
+          ...(model.toLowerCase().includes('helium')
+            ? { thinkingConfig: { thinkingLevel: 'minimal' } }
+            : /gemini-(3|4)/.test(model.toLowerCase())
+              ? { thinkingConfig: { thinkingLevel: 'low' } }
+              : model.toLowerCase().includes('gemini-2.5')
+                ? { thinkingConfig: { thinkingBudget: 0 } }
+                : {}),
+        },
       }),
       signal: AbortSignal.timeout(25_000),
     },

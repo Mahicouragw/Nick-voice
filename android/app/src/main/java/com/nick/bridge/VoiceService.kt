@@ -2353,7 +2353,7 @@ class VoiceService : Service() {
                 Wake.log("no ${wanted.displayLanguage} voice on this phone — keeping the current voice")
                 return@runCatching
             }
-            val set = runCatching { engine.language = wanted }
+            val set = runCatching { engine.setLanguage(wanted) }
                 .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
             if (set < TextToSpeech.LANG_AVAILABLE && matching.isEmpty()) {
                 Wake.log("this phone has no ${wanted.displayLanguage} voice — install it in Settings → Text-to-speech")
