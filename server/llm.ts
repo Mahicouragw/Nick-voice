@@ -498,7 +498,7 @@ async function listModels(cfg: ProviderConfig): Promise<string[]> {
  * the server moves to a flash model that answers in about a second and remembers
  * it for the life of the process.
  */
-const GEMINI_FALLBACKS = ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-2.5-flash'];
+const GEMINI_FALLBACKS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash'];
 
 export async function chatWith(
   cfg: ProviderConfig,
