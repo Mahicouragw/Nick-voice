@@ -53,7 +53,7 @@ test('the wake word listener uses AudioRecord or the model, never the chime loop
 
   assert.match(cloud, /AudioRecord\(/, 'the online wake loop records directly, with no system recogniser chime');
   assert.ok(!/createSpeechRecognizer|startListening/.test(cloud), 'it never starts the phone speech service');
-  assert.match(cloud, /WakeWord\.wakeNearFront\(\w+, wake\)/, 'the online rule keeps the strict front match and allows a filler before the name');
+  assert.match(cloud, /WakeWord\.wakeAtFront\(\w+, wake\)/, 'the online rule is exact at the front: no near words, no words before the name');
   assert.match(cloud, /Wake\.frame\(\)/, 'audio frames are counted, so the watchdog can tell it is alive');
   assert.match(service, /WakeCloud\.start\(this\)/, 'the service arms the silent online spotter');
   assert.match(service, /WakeCloud\.pause\(\)/, 'and releases it before a command or speech');
@@ -92,11 +92,13 @@ test('online speech-to-text is told the wake name, and a quiet voice still trigg
   assert.match(server, /req\.query as any\)\?\.wake/, 'the server reads the wake name');
   assert.match(server, /req\.query as any\)\?\.lang/, 'the server reads the language of the clip');
   assert.match(llm, /form\.append\('language'/, 'Whisper is told the language instead of guessing from the accent');
-  assert.match(llm, /form\.append\('prompt'/, 'Groq Whisper is biased toward the name');
+  assert.ok(!/form\.append\('prompt'/.test(llm), 'Whisper is not fed the wake name: the prompt made it hear the name in music');
+  assert.ok(!/The speaker may say the name/.test(llm), 'no wake-name prompt on any speech provider');
   assert.match(cloud, /AgentHttp\.transcribe\(base, wav, wake\)/, 'wake clips carry the name');
   assert.ok(!/SPEECH_PEAK/.test(cloud), 'the fixed loudness gate is gone');
   assert.match(cloud, /coerceIn\(SPEECH_MIN, SPEECH_MAX\)/, 'the gate follows the room noise');
-  assert.match(wake, /fun wakeNearFront\(/, 'a filler before the name does not lose the wake');
+  assert.match(wake, /fun wakeNearFront\([^)]*\)[^=]*=\s*wakeAtFront\(text, wake\)/, 'the old near-front rule is now as strict as the exact front rule');
+  assert.ok(!/nearWord|edits\(/.test(wake), 'no fuzzy near-word match remains to wake on songs or talk');
 });
 
 test('a command capture does not record the own prompt and answers once', async () => {
@@ -142,8 +144,10 @@ test('a real command is never mistaken for Nick\'s own prompt', async () => {
   assert.ok(!/hit >= 2/.test(service), 'two shared words ("it again" in "play it again") do not make a command the prompt');
 });
 
-test('a short custom wake word tolerates one letter of speech-to-text error', async () => {
+test('the online wake word has no fuzzy near-word match', async () => {
   const wake = await readFile('android/app/src/main/java/com/nick/bridge/WakeWord.kt', 'utf8');
-  assert.match(wake, /private fun nearWord\(/, 'the online rule allows one edit for words of three letters or more');
-  assert.match(wake, /edits\(heard, wanted\) <= 1/, 'bounded by one edit');
+  const cloud = await readFile('android/app/src/main/java/com/nick/bridge/WakeCloud.kt', 'utf8');
+  assert.ok(!/private fun nearWord\(/.test(wake), 'a near word in a song or a talk never wakes Nick');
+  assert.ok(!/edits\(heard, wanted\) <= 1/.test(wake), 'no one-letter slack');
+  assert.match(cloud, /WakeWord\.wakeAtFront\(said, wake\)/, 'the loop compares the exact phrase at the front');
 });

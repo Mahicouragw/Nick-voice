@@ -568,7 +568,9 @@ async function requestOnce(
   if (cfg.id === 'gemini') body.reasoning_effort = model.toLowerCase().includes('helium') ? 'minimal' : 'low';
   if (opts.json) body.response_format = { type: 'json_object' };
 
-  const timeoutMs = cfg.id === 'gemini' ? Math.min(opts.timeoutMs ?? 12000, 12000) : opts.timeoutMs ?? 20000;
+  // 6 seconds for Gemini: a voice reply has to come back in a few seconds, and a hanging
+  // Helium is better left behind for the next flash model than waited on for 12.
+  const timeoutMs = cfg.id === 'gemini' ? Math.min(opts.timeoutMs ?? 6000, 6000) : opts.timeoutMs ?? 20000;
   const call = async (payload: Record<string, unknown>) => {
     let host = cfg.baseUrl;
     try {
@@ -764,7 +766,8 @@ async function transcribeWithGroq(
     // A language tag makes Whisper transcribe Telugu as Telugu instead of guessing English
     // or Hindi from the accent. Auto with no known language leaves Whisper to detect it.
     if (lang && lang !== 'auto') form.append('language', lang);
-    if (hint) form.append('prompt', `The speaker may say the name "${hint}" first.`);
+    // No wake-name prompt here: Whisper repeats prompt words on music, noise and silence,
+    // which made the phone hear its own name in songs and videos and wake by itself.
     const res = await fetch(`${cfg.baseUrl}/audio/transcriptions`, {
       method: 'POST',
       headers: { authorization: `Bearer ${cfg.apiKey}` },
@@ -804,9 +807,9 @@ async function geminiTranscribeOnce(cfg: ProviderConfig, model: string, audio: U
               {
                 text:
                   'Transcribe this short audio clip exactly as spoken. Return only the words, ' +
-                  'with no quotes, labels or commentary. If there is no clear speech, return an empty string.' +
-                  (lang && lang !== 'auto' ? ` ${languageLine(lang)}` : '') +
-                  (hint ? ` The speaker may say the name "${hint}" first.` : ''),
+                  'with no quotes, labels or commentary. If there is no clear speech, return an empty string. ' +
+                  'Never invent words from music, noise or silence.' +
+                  (lang && lang !== 'auto' ? ` ${languageLine(lang)}` : ''),
               },
               { inline_data: { mime_type: mime, data: Buffer.from(audio).toString('base64') } },
             ],
@@ -825,8 +828,8 @@ async function geminiTranscribeOnce(cfg: ProviderConfig, model: string, audio: U
                 : {}),
         },
       }),
-      // 8 seconds per model, so one hanging model leaves time for the next.
-      signal: AbortSignal.timeout(8_000),
+      // 5 seconds per model, so one hanging model leaves time for the next.
+      signal: AbortSignal.timeout(5_000),
     },
   );
   if (!res.ok) {
@@ -956,9 +959,9 @@ async function transcribeWithOpenRouter(
                 type: 'text',
                 text:
                   'Transcribe this short audio clip exactly as spoken. Return only the words, ' +
-                  'with no quotes, labels or commentary. If there is no clear speech, return an empty string.' +
-                  (lang && lang !== 'auto' ? ` ${languageLine(lang)}` : '') +
-                  (hint ? ` The speaker may say the name "${hint}" first.` : ''),
+                  'with no quotes, labels or commentary. If there is no clear speech, return an empty string. ' +
+                  'Never invent words from music, noise or silence.' +
+                  (lang && lang !== 'auto' ? ` ${languageLine(lang)}` : ''),
               },
               {
                 type: 'input_audio',

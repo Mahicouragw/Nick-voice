@@ -113,51 +113,15 @@ object WakeWord {
     }
 
     /**
-     * For the online spotter only: the phrase at the front, or within the first two words.
+     * Kept for callers of the old name, and now exactly as strict as [wakeAtFront].
      *
-     * Whisper sometimes puts a filler or a misheard sound before a short name ("okay shop",
-     * "the shop"); the strict front rule then misses the name in a clip that was only sent
-     * because somebody spoke. The phone recogniser and the on-device model keep the strict
-     * [wakeAtFront] rule.
+     * The old rule also accepted a filler or a one-letter near miss before the name ("okay
+     * shop", "the shop", "chop" for "shop"). Music, videos and a talk with someone else
+     * contain those sounds all day, so the phone woke and ran sentences that were never
+     * said to it. Only the exact phrase at the front of the sentence wakes Nick.
      */
-    fun wakeNearFront(text: String, wake: String = NickPrefs.DEFAULT_WAKE_WORD, maxBefore: Int = 2): Pair<Boolean, String> {
-        val (front, rest) = wakeAtFront(text, wake)
-        if (front) return true to rest
-        val w = words(text)
-        val key = keyWords(wake)
-        if (w.isEmpty() || key.isEmpty() || w.size < key.size) return false to ""
-        val last = minOf(maxBefore, w.size - key.size)
-        for (i in 0..last) {
-            val piece = w.subList(i, i + key.size)
-            // Speech-to-text writes a short custom word with a plural or a near spelling
-            // ("shops", "shoop" for "shop"). One edit of slack is allowed per word for
-            // words of three letters or more, and never for a one- or two-letter word.
-            val hit = piece.indices.all { j -> piece[j] == key[j] || nearWord(piece[j], key[j]) }
-            if (hit) return true to w.drop(i + key.size).joinToString(" ")
-        }
-        return false to ""
-    }
-
-    /** Same sound, one letter apart, and only for a real word (three letters or more). */
-    private fun nearWord(heard: String, wanted: String): Boolean {
-        if (heard.length < 3 || wanted.length < 3) return false
-        if (kotlin.math.abs(heard.length - wanted.length) > 1) return false
-        return edits(heard, wanted) <= 1
-    }
-
-    private fun edits(a: String, b: String): Int {
-        var prev = IntArray(b.length + 1) { it }
-        var cur = IntArray(b.length + 1)
-        for (i in 1..a.length) {
-            cur[0] = i
-            for (j in 1..b.length) {
-                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
-                cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
-            }
-            val tmp = prev; prev = cur; cur = tmp
-        }
-        return prev[b.length]
-    }
+    fun wakeNearFront(text: String, wake: String = NickPrefs.DEFAULT_WAKE_WORD, maxBefore: Int = 2): Pair<Boolean, String> =
+        wakeAtFront(text, wake)
 
     fun isFiller(text: String): Boolean {
         val w = words(text)

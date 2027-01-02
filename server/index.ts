@@ -158,7 +158,10 @@ interface Session {
  * runaway loop can reach, it is adjustable, and when it *is* reached the reason lives in
  * /api/health and on the diagnostics screen instead of hiding in the silence.
  */
-const DAILY_MODEL_RUNS = Number(process.env.NICK_DAILY_MODEL_RUNS ?? 5000);
+// Older deployments still had the retired 200 in Render's environment. A low value
+// made the assistant lose its brain before lunch, so 5000 is the floor and the env var
+// can only raise it: NICK_DAILY_MODEL_RUNS=10000 in Render → Environment.
+const DAILY_MODEL_RUNS = Math.max(5000, Math.floor(Number(process.env.NICK_DAILY_MODEL_RUNS ?? 5000) || 5000));
 
 function today(): string {
   return new Date().toISOString().slice(0, 10);

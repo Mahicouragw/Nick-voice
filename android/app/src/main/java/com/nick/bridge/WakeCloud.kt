@@ -384,7 +384,9 @@ object WakeCloud {
                 if (!wanted || !running.get()) return@Thread
                 if (said.isBlank()) return@Thread
                 heard = said.take(60)
-                val (front, rest) = WakeWord.wakeNearFront(said, wake)
+                // Exact phrase at the front of the sentence, nothing fuzzy: a near word
+                // ("chop" for "shop") in a film, a song or a talk with someone else is not a call.
+                val (front, rest) = WakeWord.wakeAtFront(said, wake)
                 if (!front) {
                     diag = "heard: \"${said.take(40)}\""
                     Wake.rejected("not the phrase: \"${said.take(40)}\"")
